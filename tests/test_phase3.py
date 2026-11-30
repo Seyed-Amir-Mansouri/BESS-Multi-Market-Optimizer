@@ -229,3 +229,23 @@ def test_gate_sends_nothing_when_an_earlier_result_is_unpublished():
     assert sim.confirmed(idx, {"da": np.ones(4)}, gate)
     assert not sim.confirmed(idx, {"da": np.ones(4), "ida1": np.ones(4)}, gate)
     assert sim.confirmed(idx, {"da": np.ones(4), "ida1": np.zeros(4)}, gate)
+
+
+@pytest.mark.parametrize("gate", ["da", "ida1", "ida2", "ida3"])
+def test_features_unchanged_when_later_publications_change(cfg, store, tmp_path, gate):
+    from bess.data.store import Store
+    _write(cfg, store, DAYS)
+    day = DAYS[12]
+    t = market_time(cfg, gate, "gate", day)
+    other = Store(tmp_path / f"later_{gate}")
+    rows = store.load()
+    rows["value"] = np.where(rows["published_at"] >= t, rows["value"] + 1000.0, rows["value"])
+    other.write(rows)
+    fa = Panel(MarketData(store, cfg, DAYS[0], DAYS[-1]), store, cfg)
+    fb = Panel(MarketData(other, cfg, DAYS[0], DAYS[-1]), other, cfg)
+    i = fa.pos[day]
+    rs = slice(i * NS, (i + 1) * NS)
+    a, b = fa.features(gate).iloc[rs], fb.features(gate).iloc[rs]
+    pd.testing.assert_frame_equal(a, b)
+    nxt = slice((i + 2) * NS, (i + 3) * NS)
+    assert not fa.features(gate).iloc[nxt].equals(fb.features(gate).iloc[nxt])
