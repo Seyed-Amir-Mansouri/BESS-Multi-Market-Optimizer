@@ -209,7 +209,10 @@ def reclear(supply: pd.DataFrame, demand: pd.DataFrame, sells: list, buys: list,
 
     def f(x: float, strict: bool = False) -> float:
         return (S(x, strict) - s0) - (D(x, strict) - d0) + _own(sells, x, True, strict) - _own(buys, x, False, strict)
-    cand = np.unique(np.r_[supply["price"], demand["price"], [o[0] for o in sells + buys], [p0]].astype(float))
+    market = np.r_[supply["price"], demand["price"]].astype(float)
+    own = np.array([o[0] for o in sells + buys], float)
+    own = own[(own >= market.min()) & (own <= market.max())] if len(market) else own[:0]
+    cand = np.unique(np.r_[market, own, [p0]])
     if f(p0) >= 0:
         lower = cand[cand <= p0][::-1]
         price = p0

@@ -314,6 +314,17 @@ simulator:
   shortfall_penalty_eur_per_mwh: 100.0
   shortfall_price: imbalance
   soft_penalty_eur_per_mwh: 10000.0
+  continuous_trading:
+    enabled: true
+    step_min: 30
+    horizon_h: 4
+    close_h: 1
+    lookback_h: 1
+    slippage_eur_per_mwh: 2.0
+    volume_share: 0.01
+    quarter_hour_contracts_from: "2026-09-23"
+    contracts_note: "Contract length follows the tape: quarter-hour contracts when most trades of the previous 12 h are quarter-hours (all of August 2026 already is), otherwise hours until quarter_hour_contracts_from."
+    note: "Every 30 min after the IDA2 and IDA3 results, limit orders on contracts delivering 1 to 4 h ahead. Reference price = trades of the hour before. Limits break even against the median reference, net of efficiency, tax, wear and fees. A fill needs later trades at least 2 EUR beyond the limit, capped at 1% of their volume, paid at the limit. Sales only from charge the schedule does not need. Assumes live access to trades through a market member. Foresight uses the average price of the contract's later trades as its reference."
   depth:
     mode: curves
     fallback_share: 0.01

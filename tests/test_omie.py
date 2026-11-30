@@ -96,3 +96,11 @@ def test_reclear_moves_from_the_published_price_along_the_curves():
     assert p == 30.0 and b == [30.0]
     p, s, b = reclear(sup, dem, [(25.0, 30.0)], [], 20.0)
     assert p == 20.0 and s == [0.0]
+
+
+def test_reclear_stays_within_the_stored_curve():
+    from bess.data.curves import reclear
+    sup = pd.DataFrame({"price": [10.0, 20.0, 30.0], "mw": [100.0, 50.0, 100.0], "cum_start": [900.0, 1000.0, 1050.0]})
+    dem = pd.DataFrame({"price": [40.0, 25.0, 15.0], "mw": [1000.0, 40.0, 100.0], "cum_start": [0.0, 1000.0, 1040.0]})
+    assert reclear(sup, dem, [], [(9999.0, 5000.0)], 20.0)[0] <= 40.0
+    assert reclear(sup, dem, [(-9999.0, 5000.0)], [], 20.0)[0] >= 10.0

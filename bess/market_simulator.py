@@ -9,6 +9,7 @@ import pandas as pd
 
 from .battery import Battery, Fees, ivpee_base
 from .bids import COLUMNS, clear
+from .continuous import ContinuousTrader
 from .depth import Depth
 from .config import Config
 from .data.pubtime import market_time
@@ -235,6 +236,13 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
         sales += np.nan_to_num(p * np.maximum(t, 0.0))
         traded += float(np.abs(t).sum() * dt)
         x += t
+    cm = np.asarray(trades.get("continuous", np.zeros(n)), float)
+    cc = np.asarray(trades.get("continuous_cash", np.zeros(n)), float)
+    out["continuous"] = float(cc.sum())
+    revenue += cc / dt
+    sales += np.maximum(cc, 0.0) / dt
+    traded += float(np.abs(cm).sum() * dt)
+    x += cm
     q = np.zeros(n) if rebal is None else np.asarray(rebal, float)
     da = np.nan_to_num(act["da"].to_numpy())
     qp = da - np.sign(q) * spread
@@ -308,20 +316,22 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
             detail[f"{st}_mw"] = t
             detail[f"{st}_price"] = act[st].to_numpy()
             detail[f"{st}_eur"] = np.nan_to_num(act[st].to_numpy() * t) * dt
+        detail["continuous_mw"] = cm
+        detail["continuous_eur"] = cc
         detail["rebalance_mw"] = q
         detail["rebalance_eur"] = q * qp * dt
         detail["imbalance_mw"] = d
         detail["imbalance_eur"] = ip * dt
         detail["afrr_eur"] = (np.nan_to_num(cap_up * r_up + cap_dn * r_dn) + e_up * a_up - e_dn * a_dn) * dt
         detail["tax"] = -fees.ivpee * (np.maximum(sales if fees.gross else revenue, 0) + np.nan_to_num(afrr)) * dt
-        vol = np.abs(q) + sum(np.abs(detail[f"{st}_mw"]) for st in STAGES)
+        vol = np.abs(q) + np.abs(cm) + sum(np.abs(detail[f"{st}_mw"]) for st in STAGES)
         detail["fees"] = -(dis * fees.toll_discharge + ch * fees.toll_charge + vol * fees.market) * dt
         detail["wear"] = -(ch * bat.deg_c + dis * bat.deg_d) * dt
         detail["penalty"] = pen
         detail["charge_mw"] = ch
         detail["discharge_mw"] = dis
         detail["soc_end"] = soc[1:]
-    out["profit"] = sum(out[k] for k in STAGES + ["rebalance", "imbalance", "afrr_capacity", "afrr_energy", "degradation", "fees",
+    out["profit"] = sum(out[k] for k in STAGES + ["continuous", "rebalance", "imbalance", "afrr_capacity", "afrr_energy", "degradation", "fees",
                                                  "tax", "penalty"])
     out["charge_mwh"] = float(ch.sum() * dt)
     out["discharge_mwh"] = float(dis.sum() * dt)
@@ -375,6 +385,7 @@ class Simulator:
         self.prev = None
         self.from_cleared = str(cfg["simulator"].get("soc_estimate", "plan")) == "cleared"
         self.depth = Depth(cfg, Store(cfg.data_dir))
+        self.trader = ContinuousTrader(cfg, Store(cfg.data_dir), self.bat, self.fees)
 
     def soc_estimate(self, as_of: pd.Timestamp, fallback: float) -> float:
         """Start-of-day charge from the metered charge at the gate plus the rest of the previous day's plan or cleared trades."""
@@ -419,6 +430,7 @@ class Simulator:
         n = len(idx)
         fixed, trades, band = {}, {}, None
         paid, curves_used = {}, {}
+        cont_mw, cont_cash, cont_orders = np.zeros(n), np.zeros(n), []
         prev = np.zeros(n)
         bids = []
         plans = []
@@ -433,6 +445,9 @@ class Simulator:
             as_of = market_time(self.cfg, gate, "gate", day)
             own = {}
             ctx_fixed = dict(fixed)
+            if cont_mw.any() and ctx_fixed:
+                last_st = [st for st in STAGES if st in ctx_fixed][-1]
+                ctx_fixed[last_st] = ctx_fixed[last_st] + cont_mw
             if gate == "ida3" or strategy.perfect:
                 soc0 = soc_actual
                 if self.tracking and not strategy.perfect:
@@ -459,6 +474,12 @@ class Simulator:
             trades[gate] = t
             prev = prev + t
             fixed[gate] = prev.copy()
+            if gate in ("ida2", "ida3") and self.trader.on:
+                a = as_of + pd.Timedelta(minutes=30)
+                z = market_time(self.cfg, "ida3", "gate", day) - pd.Timedelta(minutes=30) if gate == "ida2" else idx[-1]
+                m, c, o = self.trader.trade(day, idx, prev + cont_mw, soc_actual, a, z, strategy.perfect)
+                cont_mw, cont_cash = cont_mw + m, cont_cash + c
+                cont_orders += o
         if band is None:
             band = (np.zeros(n), np.zeros(n))
         q, dev = self._rebalance(idx, act, prev, band, soc_actual, plans) if rebal else (None, None)
@@ -466,6 +487,8 @@ class Simulator:
         act = act.copy()
         for st, pp in paid.items():
             act[st] = pp
+        trades["continuous"] = cont_mw
+        trades["continuous_cash"] = cont_cash
         res, soc = settle(act, trades, band[0], band[1], soc_actual, self.bat, self.fees.on(day), self.penalty,
                           rebal=q, spread=float(self.rcfg.get("spread_eur_per_mwh", 0.0)), budget=self.budget,
                           mic=self.md.mic.loc[idx].to_numpy(float) if self.rcfg.get("price") == "mic" else None,
@@ -481,5 +504,9 @@ class Simulator:
         res["curves_used"] = ",".join(m for m, u in curves_used.items() if u)
         plan_end = strategy.plan_end if getattr(strategy, "plan_end", None) is not None else self.bat.soc_target
         bids = orders(pd.concat(bids, ignore_index=True), act) if bids else pd.DataFrame()
+        if cont_orders:
+            co = pd.DataFrame(cont_orders).assign(market="continuous", gate="continuous", day=str(day), forced=False)
+            co["accepted_mw"] = co["quantity_mw"]
+            bids = pd.concat([bids, co.drop(columns="t")], ignore_index=True)
         self.dispatch = pd.DataFrame(detail, index=idx).rename_axis("delivery_start").reset_index().assign(day=str(day))
         return res, bids, res["soc_end"], plan_end

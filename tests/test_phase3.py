@@ -305,3 +305,22 @@ def test_expected_imbalance_uses_days_three_to_thirty_one_before():
     today = idx[(idx >= day) & (idx < day + pd.Timedelta(days=1))]
     e = s.expected_imbalance(Context(day=day.date(), gate="da", as_of=day, index=today, soc0=0.0))
     assert np.allclose(e[20:24], 60.0) and np.allclose(e[:20], 50.0)
+
+
+def test_continuous_fill_needs_trades_two_euros_beyond_limit_and_one_percent_cap(cfg, store):
+    from bess.battery import Battery, Fees
+    from bess.continuous import ContinuousTrader
+    idx = pd.date_range("2026-01-05 23:00", periods=96, freq=QH, tz="UTC")
+    tr = []
+    for k, a in enumerate(idx[:16]):
+        tr.append((a, a + QH, idx[0] - pd.Timedelta(hours=2), 50.0 + 20 * (k >= 8), 100.0))
+        tr.append((a, a + QH, idx[0] - pd.Timedelta(minutes=50), 50.0 + 20 * (k >= 8) + (5.0 if k >= 8 else -5.0), 300.0))
+    tape = pd.DataFrame(tr, columns=["start", "end", "t", "price", "mwh"])
+    t = ContinuousTrader(cfg, store, Battery.from_config(cfg), Fees(0.0, 0.0, 0.0, 0.0))
+    t.tape.window = lambda a, b: tape[(tape["t"] >= a) & (tape["t"] < b)]
+    mw, cash, orders = t.trade(idx[0].date(), idx, np.zeros(96), 5.0, idx[0] - pd.Timedelta(hours=1, minutes=30),
+                               idx[0] - pd.Timedelta(hours=1))
+    o = pd.DataFrame(orders)
+    assert (o["quantity_mw"] <= 0.01 * 300.0 / 0.25 + 1e-9).all()
+    sold = o[(o["side"] == "sell") & (o["quantity_mw"] > 0)]
+    assert len(sold) and np.allclose(cash[mw > 0], (mw * 0.25 * o.set_index("delivery_start").reindex(idx)["price"].fillna(0).to_numpy())[mw > 0])
