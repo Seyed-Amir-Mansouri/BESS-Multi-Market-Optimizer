@@ -169,3 +169,35 @@ def cross_check(store: Store, a: str, b: str, tol: float = 0.01) -> dict | None:
     worst = diff.idxmax()
     return {"a": a, "b": b, "overlap_periods": len(both), "match_share": float((diff <= tol).mean()),
             "max_abs_diff": float(diff.max()), "worst_period_utc": str(worst), "mean_abs_diff": float(diff.mean())}
+
+
+def market_inputs(store: Store, cfg: Config) -> pd.DataFrame:
+    """Days in the curve period that lack an auction curve, cleared volumes or continuous trades."""
+    from .curves import CurveStore
+    from .omie_archives import months
+    cs = CurveStore(cfg, store)
+    curve_files = sorted(cs.dir.glob("da_*.parquet")) if cs.dir.exists() else []
+    if not curve_files:
+        return pd.DataFrame(columns=["day", "missing"])
+    first = pd.Timestamp(curve_files[0].stem.split("_")[1] + "01").date()
+    last = cfg.data_end()
+    rows = []
+    have = {}
+    for m in months(first, last):
+        for mk in ("da", "ida1", "ida2", "ida3"):
+            p = cs.path(mk, m)
+            if p.exists():
+                have.setdefault(mk, set()).update(pd.read_parquet(p, columns=["day"])["day"].unique())
+    vol = store.load(series=[f"ida{s}_cleared_mw" for s in (1, 2, 3)])
+    vol_days = set(vol["delivery_start"].dt.tz_convert(cfg.tz).dt.date) if not vol.empty else set()
+    tape = store.load(series="mic_all")
+    tape_days = set(tape["delivery_start"].dt.tz_convert(cfg.tz).dt.date) if not tape.empty else set()
+    for d in pd.date_range(first, last, freq="D").date:
+        miss = [f"{mk} curve" for mk in ("da", "ida1", "ida2", "ida3") if d not in have.get(mk, set())]
+        if d not in vol_days:
+            miss.append("cleared volumes")
+        if d not in tape_days:
+            miss.append("continuous trades")
+        if miss:
+            rows.append({"day": str(d), "missing": ", ".join(miss)})
+    return pd.DataFrame(rows, columns=["day", "missing"])

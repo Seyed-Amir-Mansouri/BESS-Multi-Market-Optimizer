@@ -169,6 +169,12 @@ def build_quality_report(store: Store, cfg: Config, out_path: Path, esios_client
     v["status"] = v["status"].map(badge)
     b.append(table(v[["item", "question", "finding", "status", "evidence"]], raw_cols={"status"}))
 
+    mi = quality.market_inputs(store, cfg)
+    b.append("<h2>Market depth inputs</h2>")
+    b.append('<p class="muted">Days without an OMIE auction curve, cleared IDA volumes or continuous trades. '
+             "IDA1 is not held on some days, so a missing IDA1 curve can be normal.</p>")
+    b.append(table(mi) if not mi.empty else "<p>None missing.</p>")
+
     b.append("<h2>2. Decision timeline</h2>")
     b.append('<p class="muted">Gate and results times per delivery day D (local time, from config). Results times are '
              "used as publication times and are set conservatively late.</p>")
