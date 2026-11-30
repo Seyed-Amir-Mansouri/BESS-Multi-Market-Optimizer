@@ -89,6 +89,16 @@ class Slopes:
         self.window = int(d.get("impact_window_days", 28))
         self.dir = CurveStore(cfg, store).dir
         self._cache: dict = {}
+        self._pub: dict = {}
+
+    def _published(self, market: str, m: date) -> pd.Series:
+        """Latest issue time of each day's curve file in a month."""
+        key = (market, m)
+        if key not in self._pub:
+            p = self.dir / f"{market}_{m:%Y%m}.parquet"
+            x = pd.read_parquet(p, columns=["day", "published_at"]) if p.exists() else pd.DataFrame(columns=["day", "published_at"])
+            self._pub[key] = pd.to_datetime(x.groupby("day")["published_at"].max(), utc=True) if len(x) else pd.Series(dtype="datetime64[ns, UTC]")
+        return self._pub[key]
 
     def _month(self, market: str, m: date) -> pd.DataFrame:
         key = (market, m)
@@ -105,12 +115,18 @@ class Slopes:
         x = pd.concat(fr, ignore_index=True)
         return x[x["day"].isin(set(days))]
 
-    def get(self, market: str, day: date, n: int, perfect: bool) -> tuple[np.ndarray, np.ndarray] | None:
-        """Sell and buy slopes per quarter-hour, or None when no curves are known."""
+    def get(self, market: str, day: date, n: int, perfect: bool, as_of: pd.Timestamp | None = None) -> tuple[np.ndarray, np.ndarray] | None:
+        """Sell and buy slopes per quarter-hour from curves issued before as_of, or None when no curves are known."""
         if not self.on:
             return None
         days = [day] if perfect else [day - timedelta(days=i) for i in range(1, self.window + 1)]
         days = [d if isinstance(d, date) else d.date() for d in days]
+        if as_of is not None and not perfect:
+            pub = {}
+            for m in sorted({d.replace(day=1) for d in days}):
+                s = self._published(market, m)
+                pub.update({(k if isinstance(k, date) else pd.Timestamp(k).date()): t for k, t in s.items()})
+            days = [d for d in days if d in pub and pub[d] < as_of]
         x = self._days(market, days)
         if x.empty:
             return None

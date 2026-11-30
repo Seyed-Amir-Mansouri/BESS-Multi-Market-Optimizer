@@ -104,3 +104,20 @@ def test_reclear_stays_within_the_stored_curve():
     dem = pd.DataFrame({"price": [40.0, 25.0, 15.0], "mw": [1000.0, 40.0, 100.0], "cum_start": [0.0, 1000.0, 1040.0]})
     assert reclear(sup, dem, [], [(9999.0, 5000.0)], 20.0)[0] <= 40.0
     assert reclear(sup, dem, [(-9999.0, 5000.0)], [], 20.0)[0] >= 10.0
+
+
+def test_planning_slopes_skip_curves_issued_after_the_gate(cfg, store):
+    from bess.data.curves import CurveStore
+    from bess.depth import Slopes
+    cfg.raw["simulator"]["depth"] = {"mode": "curves", "impact_window_days": 3}
+    d = CurveStore(cfg, store).dir
+    d.mkdir(parents=True, exist_ok=True)
+    days = [date(2026, 8, 1), date(2026, 8, 2), date(2026, 8, 3)]
+    pub = [pd.Timestamp("2026-08-01 12:00", tz="UTC"), pd.Timestamp("2026-08-09 12:00", tz="UTC"), pd.Timestamp("2026-08-03 12:00", tz="UTC")]
+    pd.DataFrame({"day": days, "published_at": pub}).to_parquet(d / "ida1_202608.parquet")
+    pd.DataFrame({"day": days, "period": 1, "resolution_min": 15, "k_sell": [1.0, 9.0, 3.0],
+                  "k_buy": [1.0, 9.0, 3.0]}).to_parquet(d / "slopes_ida1_202608.parquet")
+    s = Slopes(cfg, store)
+    gate = pd.Timestamp("2026-08-03 13:00", tz="UTC")
+    assert s.get("ida1", date(2026, 8, 4), 4, False, gate)[0][0] == pytest.approx(2.0)
+    assert s.get("ida1", date(2026, 8, 4), 4, False)[0][0] == pytest.approx(3.0)

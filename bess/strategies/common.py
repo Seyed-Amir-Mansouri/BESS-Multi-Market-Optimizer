@@ -67,7 +67,7 @@ class Strategy:
             interim_exclusive=self.interim_exclusive,
             imb_cost=self.expected_imbalance(ctx),
             impact={st: k for st in STAGES if st not in (ctx.fixed or {})
-                    and (k := self.slopes.get(st, ctx.day, len(idx), self.perfect)) is not None})
+                    and (k := self.slopes.get(st, ctx.day, len(idx), self.perfect, ctx.as_of)) is not None})
 
     def expected_imbalance(self, ctx: Context) -> np.ndarray | None:
         """Median short imbalance price per quarter-hour of the days 3 to 31 before delivery, actual price for foresight."""
