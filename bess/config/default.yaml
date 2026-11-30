@@ -182,9 +182,21 @@ fees:
     note: "Circular CNMC 3/2020 under revision (2026-2031) to remove double charging of storage. Set from the applicable tariff once confirmed."
   market_operator_fee_eur_per_mwh:
     value: 0.0
-    applies_to: both
+    applies_to: traded
     verified: no
-    note: "OMIE / REE participation fees - to be filled in from the current OMIE fee schedule."
+    note: "Per-MWh fee on every traded MWh in any market. No such OMIE charge exists for sellers; kept at 0."
+  omie_fee_eur_per_mwh:
+    value: 0.0407
+    applies_to: charge
+    verified: docs
+    source: "Orden TED/1524/2025 (BOE 27 Dec 2025), 2026 prices"
+    note: "Buyers pay 0.04070 EUR per MWh of the final schedule. Generators above 1 MW pay a fixed 14.36 EUR/MW of available power per month instead, not modelled. 2026 value used for every year."
+  system_operator_fee_eur_per_mwh:
+    value: 0.18285
+    applies_to: both
+    verified: docs
+    source: "CNMC RAP/DE/004/25 (2026); 0.16853 in 2025 under RAP/DE/004/24"
+    note: "REE variable fee paid by generators and retailers per MWh. 2026 value used for every year."
 
 # OMIE
 omie:

@@ -222,3 +222,9 @@ def test_discharge_wear_and_no_cycle_limit(cfg):
     bat = Battery.from_config(c)
     assert bat.deg_c == 0.0 and bat.deg_d == 3.0
     assert bat.max_cycles == float("inf")
+
+
+def test_operator_fees_add_to_charge_and_discharge_tolls(cfg):
+    f = Fees.from_config(cfg)
+    assert f.toll_discharge == pytest.approx(0.5 + 0.18285)
+    assert f.toll_charge == pytest.approx(0.0407 + 0.18285)
