@@ -58,6 +58,9 @@ def cmd_download(cfg, args):
             elif src == "mic":
                 from .data.mic import MicDownloader
                 counts = MicDownloader(cfg, store).download(start, end, force=args.force)
+            elif src == "archives":
+                from .data.omie_archives import ArchiveDownloader
+                counts = ArchiveDownloader(cfg, store).download(start, end, force=args.force)
             elif src == "esios":
                 from .data.esios import EsiosClient
                 client = EsiosClient(cfg, store)
@@ -282,7 +285,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check-network", help="probe the data hosts").set_defaults(fn=cmd_check_network)
 
     d = sub.add_parser("download", help="download and clean data")
-    d.add_argument("source", nargs="?", default="all", choices=SOURCES + ["all"])
+    d.add_argument("source", nargs="?", default="all", choices=SOURCES + ["archives", "all"])
     d.add_argument("--start"); d.add_argument("--end")
     d.add_argument("--force", action="store_true", help="re-download files already cached")
     d.set_defaults(fn=cmd_download)
