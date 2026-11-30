@@ -279,3 +279,13 @@ def test_dispatch_and_run_files_match_daily_results(cfg, store):
     assert {"clearing_price", "accepted_mw", "forced"} <= set(orders.columns)
     info = json.loads(results_path(cfg, "pf", "run", "d1").with_suffix(".json").read_text())
     assert info["settings"]["battery"] and all(len(h) == 64 for h in info["inputs"].values())
+
+
+def test_quantile_scores_report_pinball_and_coverage():
+    from bess.forecast import quantile_scores
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=4000)
+    q = pd.DataFrame({"target": "da", "gate": "da", "actual": a, "q10": -1.2816, "q50": 0.0, "q90": 1.2816})
+    s = quantile_scores(q).iloc[0]
+    assert abs(s["below_q10"] - 0.1) < 0.02 and abs(s["inside_q10_q90"] - 0.8) < 0.03
+    assert s["pinball_q50"] == pytest.approx(0.5 * np.abs(a).mean(), rel=1e-6)

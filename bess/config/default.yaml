@@ -55,8 +55,8 @@ scenarios:
   season_days: 45
   recency_days: 180
   samples: 1000
-  count: 30
-  count_by_gate: {da: 30, ida1: 30, ida2: 30, ida3: 30}
+  count: 32
+  count_by_gate: {da: 32, ida1: 32, ida2: 32, ida3: 32}
   count_note: "Scenarios per gate. Bid curves are merged down to the step limits of the markets (markets.*.max_steps). 30 at every gate beat 25/10 by 8.7% on quick and 7.8% on eval."
   seed: 0
   targets: [da, ida1, ida2, ida3]
@@ -371,6 +371,8 @@ fill:
 
 # Forecasting
 forecast:
+  quantile_levels: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+  quantile_note: "Nine quantile models per target and gate. 1-10% feed CVaR, 25-75% limit prices and fill chances, 90-99% spikes."
   retrain_months: 2
   min_train_days: 45
   embargo_days: 1
@@ -389,12 +391,13 @@ forecast:
     min_half_width: 1.0
     hour_blocks: 1
     adapt_rate: 0.05
+    native: true
     levels:
       da: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
-      ida1: [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
-      ida2: [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
-      ida3: [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
-    note: "Quantiles rebuilt from forecast errors scaled by the q10 to q90 width, using the days from window_days to lag_days before delivery. adapt_rate nudges each level every day by how far the last known days missed it. levels sets the quantiles kept for each market."
+      ida1: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+      ida2: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+      ida3: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+    note: "Each level is the quantile model's own forecast plus a conformal offset from the scaled errors of the days from window_days to lag_days before delivery, recomputed every day. adapt_rate nudges each level by how far the last known days missed it. native false rebuilds all levels from the q10 to q90 width instead."
   lgbm:
     n_estimators: 250
     learning_rate: 0.06

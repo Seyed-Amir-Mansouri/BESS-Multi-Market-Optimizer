@@ -186,8 +186,13 @@ def cmd_forecast(cfg, args):
     from .forecast import accuracy, walk_forward
     start = date.fromisoformat(args.start) if args.start else None
     end = date.fromisoformat(args.end) if args.end else None
-    out = walk_forward(cfg, _store(cfg), start, end, args.target or None, log=log.info)
-    print(accuracy(out).to_string(index=False, float_format=lambda x: f"{x:,.3f}"))
+    q = [float(x) for x in cfg["forecast"]["quantile_levels"]] if args.quantiles else None
+    out = walk_forward(cfg, _store(cfg), start, end, args.target or None, log=log.info, quantiles=q)
+    if q:
+        from .forecast import quantile_scores
+        print(quantile_scores(out).to_string(index=False, float_format=lambda x: f"{x:,.3f}"))
+    else:
+        print(accuracy(out).to_string(index=False, float_format=lambda x: f"{x:,.3f}"))
     return 0
 
 
@@ -332,6 +337,7 @@ def build_parser() -> argparse.ArgumentParser:
     f = sub.add_parser("forecast", help="walk-forward LightGBM forecasts")
     f.add_argument("--target", action="append")
     f.add_argument("--start"); f.add_argument("--end")
+    f.add_argument("--quantiles", action="store_true", help="train the quantile models of forecast.quantile_levels")
     f.set_defaults(fn=cmd_forecast)
 
     r = sub.add_parser("report", help="write the HTML backtest report")

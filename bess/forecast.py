@@ -210,6 +210,29 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
     return out
 
 
+def quantile_scores(q: pd.DataFrame) -> pd.DataFrame:
+    """Pinball loss per level, share of actuals below each level, and the q10 to q90 width and coverage."""
+    cols = sorted((c for c in q.columns if c.startswith("q") and c[1:].isdigit()), key=lambda c: int(c[1:]))
+    rows = []
+    for (t, g), x in q.dropna(subset=["actual"]).groupby(["target", "gate"]):
+        r = {"target": t, "gate": g}
+        for c in cols:
+            lv = int(c[1:]) / 100.0
+            ok = x[c].notna()
+            e = x.loc[ok, "actual"] - x.loc[ok, c]
+            r[f"pinball_{c}"] = float(np.mean(np.maximum(lv * e, (lv - 1) * e))) if ok.any() else np.nan
+            r[f"below_{c}"] = float((e < 0).mean()) if ok.any() else np.nan
+        if {"q10", "q90"} <= set(cols):
+            ok = x["q10"].notna() & x["q90"].notna()
+            a, lo, hi = x.loc[ok, "actual"], x.loc[ok, "q10"], x.loc[ok, "q90"]
+            r["width_q10_q90"] = float((hi - lo).mean())
+            r["inside_q10_q90"] = float(((a >= lo) & (a <= hi)).mean())
+            r["below_q10"] = float((a < lo).mean())
+            r["above_q90"] = float((a > hi).mean())
+        rows.append(r)
+    return pd.DataFrame(rows)
+
+
 def train_once(cfg, store, start, end, log=None) -> tuple:
     """Models trained once on all days before `start` predict start to end; earlier days keep the walk-forward predictions."""
     from .config import Config, _deep_merge
