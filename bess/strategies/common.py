@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 
 from ..battery import Battery, Fees
-from ..bids import COLUMNS, band_offers, curve, price_taking
+from ..bids import COLUMNS, band_offers, curve, forced_volume, price_taking, with_forced
 from ..config import Config
 from ..data.store import Store
 from ..depth import Slopes
@@ -120,6 +120,9 @@ class Strategy:
         cov = coverage(self.cfg, ctx.gate, ctx.index)
         limits = self.cfg["markets"][ctx.gate]["price_limits"]
         if plan.scen_trade is not None:
-            return curve(ctx.gate, ctx.index, plan.scen_price, np.round(plan.scen_trade, 3) * cov, limits,
-                         max_steps=self.cfg["markets"][ctx.gate].get("max_steps"))
+            b = curve(ctx.gate, ctx.index, plan.scen_price, np.round(plan.scen_trade, 3) * cov, limits,
+                      max_steps=self.cfg["markets"][ctx.gate].get("max_steps"), taking=False)
+            prev = [st for st in STAGES if st in (ctx.fixed or {})]
+            net = np.asarray(ctx.fixed[prev[-1]], float) if prev else np.zeros(len(ctx.index))
+            return with_forced(b, forced_volume(net, ctx.soc0, self.bat) * cov, ctx.gate, ctx.index, limits)
         return price_taking(ctx.gate, ctx.index, np.round(plan.trade[ctx.gate], 3) * cov, limits)

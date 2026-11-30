@@ -77,7 +77,8 @@ stochastic:
   deliverable: false
   gates: null
   risk: {weight: 0.5, alpha: 0.9}
-  single_bid: take
+  single_bid: "off"
+  single_bid_note: "off sends a stepped curve whose limits come from the optimal trade under each of the 32 price paths, the break-even sweep; only the volume needed to keep the confirmed schedule feasible is price-taking and flagged. take and limit send one quantity per quarter-hour."
   single_bid_margin_eur: 5.0
 
 battery:
