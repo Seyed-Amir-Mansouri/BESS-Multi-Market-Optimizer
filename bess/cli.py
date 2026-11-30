@@ -115,6 +115,8 @@ def cmd_curves(cfg, args):
     for k, v in cs.build(start, end, force=args.force).items():
         print(f"   {k:10s} {v:>12,} curve steps")
     print(f"   volumes    {cs.volumes(start, end):>12,} rows in store")
+    from .data.curves import build_slopes
+    print(f"   slopes     {build_slopes(cfg, _store(cfg), start, end):>12,} rows")
     return 0
 
 

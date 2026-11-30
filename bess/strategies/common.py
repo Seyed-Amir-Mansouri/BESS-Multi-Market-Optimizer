@@ -9,6 +9,8 @@ import pandas as pd
 from ..battery import Battery, Fees
 from ..bids import COLUMNS, band_offers, curve, price_taking
 from ..config import Config
+from ..data.store import Store
+from ..depth import Slopes
 from ..market_simulator import Context, coverage, hour_groups
 from ..optim import LP, STAGES, DayInput, Plan, next_day_value, solve_day
 
@@ -19,6 +21,7 @@ class Strategy:
 
     def __init__(self, md, cfg: Config):
         self.md, self.cfg = md, cfg
+        self.slopes = Slopes(cfg, Store(cfg.data_dir))
         self.bat, self.fees = Battery.from_config(cfg), Fees.from_config(cfg)
         sim = cfg["simulator"]
         self.soft = float(sim["soft_penalty_eur_per_mwh"])
@@ -61,7 +64,9 @@ class Strategy:
             end_curve=self.end_curve(ctx, v),
             headroom=self.headroom, headroom_sell=self.headroom_sell, cycle_reserve=self.cycle_reserve,
             cycle_activation=self.cycle_activation, soc_margin=self.margin_profile(idx), interim_cost=self.interim_cost,
-            interim_exclusive=self.interim_exclusive)
+            interim_exclusive=self.interim_exclusive,
+            impact={st: k for st in STAGES if st not in (ctx.fixed or {})
+                    and (k := self.slopes.get(st, ctx.day, len(idx), self.perfect)) is not None})
 
     def margin_profile(self, idx: pd.DatetimeIndex) -> np.ndarray | None:
         """Planned charge margin from each limit per quarter-hour boundary, by local hour."""

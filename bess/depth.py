@@ -1,7 +1,7 @@
 """Market depth: clear the battery's orders on OMIE's aggregate curves, or cap them by cleared volume."""
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -78,3 +78,51 @@ def _month_days(day: date) -> list:
     a = day.replace(day=1)
     b = (a + pd.Timedelta(days=32)).replace(day=1)
     return [d.date() for d in pd.date_range(a, b, freq="D", inclusive="left")]
+
+
+class Slopes:
+    """Price-impact slopes for planning: the median of earlier days, or the day itself for perfect foresight."""
+
+    def __init__(self, cfg: Config, store: Store):
+        d = cfg["simulator"].get("depth") or {}
+        self.on = str(d.get("mode", "unlimited")) == "curves" and bool(d.get("plan_impact", True))
+        self.window = int(d.get("impact_window_days", 28))
+        self.dir = CurveStore(cfg, store).dir
+        self._cache: dict = {}
+
+    def _month(self, market: str, m: date) -> pd.DataFrame:
+        key = (market, m)
+        if key not in self._cache:
+            p = self.dir / f"slopes_{market}_{m:%Y%m}.parquet"
+            self._cache[key] = pd.read_parquet(p) if p.exists() else pd.DataFrame(columns=["day", "period", "resolution_min", "k_sell", "k_buy"])
+        return self._cache[key]
+
+    def _days(self, market: str, days: list) -> pd.DataFrame:
+        fr = [self._month(market, m) for m in sorted({d.replace(day=1) for d in days})]
+        fr = [f for f in fr if not f.empty]
+        if not fr:
+            return pd.DataFrame()
+        x = pd.concat(fr, ignore_index=True)
+        return x[x["day"].isin(set(days))]
+
+    def get(self, market: str, day: date, n: int, perfect: bool) -> tuple[np.ndarray, np.ndarray] | None:
+        """Sell and buy slopes per quarter-hour, or None when no curves are known."""
+        if not self.on:
+            return None
+        days = [day] if perfect else [day - timedelta(days=i) for i in range(1, self.window + 1)]
+        days = [d if isinstance(d, date) else d.date() for d in days]
+        x = self._days(market, days)
+        if x.empty:
+            return None
+        hourly = x["resolution_min"].to_numpy() == 60
+        base = np.where(hourly, (x["period"].to_numpy() - 1) * 4, x["period"].to_numpy() - 1)
+        reps = np.where(hourly, 4, 1)
+        qh = np.repeat(base, reps) + np.concatenate([np.arange(r) for r in reps])
+        out = []
+        for col in ("k_sell", "k_buy"):
+            k = np.zeros(n)
+            med = pd.Series(np.repeat(x[col].to_numpy(float), reps)).groupby(qh).median()
+            ok = (med.index >= 0) & (med.index < n)
+            k[med.index[ok].astype(int)] = med.to_numpy()[ok]
+            out.append(k)
+        return out[0], out[1]

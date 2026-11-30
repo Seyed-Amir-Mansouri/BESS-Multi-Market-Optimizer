@@ -237,3 +237,15 @@ def test_final_plan_never_charges_and_discharges_at_negative_prices(cfg):
     x = plan.position["ida3"]
     assert np.allclose(plan.soc, _stage_soc(x, bat.soc_target, eta=bat.eta_c), atol=1e-4)
     assert x.min() < -1.0
+
+
+def test_price_impact_reduces_traded_volume(cfg):
+    bat = Battery.from_config(cfg)
+    n = 8
+    da = np.r_[np.full(4, 10.0), np.full(4, 100.0)]
+    free = solve_day(_day_input(n, da), bat, NO_FEES)
+    inp = _day_input(n, da)
+    inp.impact = {"da": (np.full(n, 10.0), np.full(n, 10.0))}
+    hit = solve_day(inp, bat, NO_FEES)
+    assert np.abs(hit.trade["da"]).sum() < np.abs(free.trade["da"]).sum()
+    assert hit.objective < free.objective

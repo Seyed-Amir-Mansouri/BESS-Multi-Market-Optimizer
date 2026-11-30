@@ -150,6 +150,7 @@ class DayInput:
     soc0: float
     fixed: dict = field(default_factory=dict)
     trade_cap: dict = field(default_factory=dict)
+    impact: dict = field(default_factory=dict)
     band_fixed: tuple | None = None
     ratio_up: np.ndarray | None = None
     end_price: float | None = None
@@ -274,6 +275,9 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
             if shared is not None and st != current:
                 shared[st] = (s, b)
         rev_terms += [(-p * dt, s)] if fees.gross else [(-p * dt, s), (p * dt, b)]
+        if st in inp.impact:
+            for var, slope in zip((s, b), inp.impact[st]):
+                _impact(lp, var, np.nan_to_num(np.asarray(slope, float)), w, dt, P / 2.0)
         x = lp.var(n, -P, P)
         terms = [(1.0, x), (-1.0, s), (1.0, b)]
         if prev is not None:
@@ -362,6 +366,16 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
         z = lp.var(n, 0.0, np.inf, cost=w * tax)
         lp.con([(1.0, z)] + rev_terms, rev_const, np.inf)
     return pos, trades, socs, flows
+
+
+def _impact(lp: LP, v: np.ndarray, k: np.ndarray, w: float, dt: float, seg: float, pieces: int = 4) -> None:
+    """Convex piecewise-linear cost of moving the price by k EUR/MWh per MW traded, exact at every seg MW."""
+    if not (k > 0).any():
+        return
+    lp.add_cost(v, w * k * seg * dt)
+    for j in range(1, pieces):
+        z = lp.var(len(v), 0.0, np.inf, cost=w * 2.0 * k * seg * dt)
+        lp.con([(1.0, z), (-1.0, v)], -j * seg, np.inf)
 
 
 def _deliverable(lp: LP, inp: DayInput, xs: list, stage: str, bat: Battery, penalty: float) -> None:

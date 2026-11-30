@@ -232,3 +232,42 @@ def reclear(supply: pd.DataFrame, demand: pd.DataFrame, sells: list, buys: list,
             out.append(float(np.floor(v * 10 + 1e-9) / 10))
         return out
     return float(price), fill(sells, True), fill(buys, False)
+
+
+def slopes(c: pd.DataFrame, price: pd.Series, test_mw: float = 20.0) -> pd.DataFrame:
+    """Price move per MW of a test sale and a test purchase for every period of one day's curves."""
+    rows = []
+    res = int(c["resolution_min"].iloc[0]) if len(c) else 15
+    for per, g in c.groupby("period"):
+        i = (per - 1) if res == 15 else (per - 1) * 4
+        if i >= len(price) or np.isnan(price.iloc[i]):
+            continue
+        p0 = float(price.iloc[i])
+        sup, dem = g[g["side"] == "V"], g[g["side"] == "C"]
+        ps = reclear(sup, dem, [(-1e4, test_mw)], [], p0)[0]
+        pb = reclear(sup, dem, [], [(1e4, test_mw)], p0)[0]
+        rows.append((int(per), res, max(p0 - ps, 0.0) / test_mw, max(pb - p0, 0.0) / test_mw))
+    return pd.DataFrame(rows, columns=["period", "resolution_min", "k_sell", "k_buy"])
+
+
+def build_slopes(cfg: Config, store: Store, start: date, end: date, test_mw: float = 20.0) -> int:
+    """Impact slopes per market, day and period, saved next to the curves."""
+    from ..market_simulator import MarketData
+    cs = CurveStore(cfg, store)
+    n = 0
+    for m in months(start, end):
+        days = [d.date() for d in pd.date_range(m, (pd.Timestamp(m) + pd.offsets.MonthEnd(0)), freq="D")]
+        md = MarketData(store, cfg, days[0], days[-1])
+        for market in ("da", "ida1", "ida2", "ida3"):
+            out = cs.dir / f"slopes_{market}_{m:%Y%m}.parquet"
+            c = cs.load(market, days)
+            if c.empty or out.exists():
+                continue
+            parts = [slopes(c[c["day"] == d], md.day(d)[market], test_mw).assign(day=d) for d in days if (c["day"] == d).any()]
+            parts = [p for p in parts if not p.empty]
+            if parts:
+                df = pd.concat(parts, ignore_index=True)
+                df.to_parquet(out, index=False)
+                n += len(df)
+        log.info("slopes %s done", f"{m:%Y-%m}")
+    return n
