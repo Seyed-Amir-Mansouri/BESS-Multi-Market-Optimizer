@@ -30,6 +30,7 @@ class Strategy:
         LP.deterministic = bool(sim.get("solver_deterministic", False))
         self.plan_end = None
         self.plan_soc = None
+        self.mid_curve = None
         self.afrr = cfg.on("afrr")
         rb = (sim.get("rebalance") or {}) if self.afrr else {}
         on = cfg.on("continuous") and not self.perfect
@@ -129,6 +130,7 @@ class Strategy:
             plan = solve_day(inp, self.bat, self.fees.on(ctx.day), self.soft, self.time_limit)
         self.plan_end = float(plan.soc[-1])
         self.plan_soc = plan.soc
+        self.mid_curve = inp.end_curve
         return plan
 
     def bids(self, ctx: Context, plan: Plan) -> pd.DataFrame:

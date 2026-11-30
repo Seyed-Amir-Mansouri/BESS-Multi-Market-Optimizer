@@ -80,9 +80,20 @@ class ContinuousTrader:
             s[i + 1] = s[i] - (y * dt / b.eta_d if y > 0 else y * dt * b.eta_c)
         return s
 
+    @staticmethod
+    def _marginal(curve: tuple | None, soc: float) -> tuple[float, float]:
+        """Value per stored MWh of the charge left at midnight just below and just above a charge level."""
+        if curve is None:
+            return 0.0, np.inf
+        xs, vs = (np.asarray(a, float) for a in curve)
+        k = np.diff(vs) / np.diff(xs)
+        i = int(np.clip(np.searchsorted(xs, soc, side="left") - 1, 0, len(k) - 1))
+        j = int(np.clip(np.searchsorted(xs, soc, side="right") - 1, 0, len(k) - 1))
+        return float(k[i]), float(k[j])
+
     def trade(self, day: date, idx: pd.DatetimeIndex, net: np.ndarray, soc0: float, start: pd.Timestamp,
-              end: pd.Timestamp, perfect: bool = False) -> tuple[np.ndarray, np.ndarray, list]:
-        """Continuous trades decided from start to end: MW per quarter-hour (sell positive), cash per quarter-hour, orders."""
+              end: pd.Timestamp, perfect: bool = False, end_curve: tuple | None = None) -> tuple[np.ndarray, np.ndarray, list]:
+        """Continuous trades from start to end, never selling below or buying above the value of charge kept past midnight."""
         n = len(idx)
         mw, cash, orders = np.zeros(n), np.zeros(n), []
         if not self.on:
@@ -115,12 +126,13 @@ class ContinuousTrader:
                 t = nxt
                 continue
             value = float(np.median(list(ref.values())))
-            sell_lim = (value + cost_s) / max(1.0 - tax, 1e-6)
-            buy_lim = value * b.eta_c * b.eta_d * (1.0 - tax) - cost_b - cost_s
             cur = net + mw
             for k, c in enumerate(live):
                 if k not in ref:
                     continue
+                below, above = self._marginal(end_curve, float(self._soc(cur, soc0)[-1]))
+                sell_lim = (max(value, below / b.eta_d) + cost_s) / max(1.0 - tax, 1e-6)
+                buy_lim = min(value * b.eta_c * b.eta_d * (1.0 - tax) - cost_b - cost_s, above * b.eta_c - cost_b)
                 a, z = idx[c[0]], idx[c[-1]] + QH
                 tr = later[(later["start"] == a) & (later["end"] == z)]
                 side = "sell" if ref[k] > sell_lim else "buy" if ref[k] < buy_lim else None

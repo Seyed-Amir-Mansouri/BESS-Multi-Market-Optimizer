@@ -477,7 +477,8 @@ class Simulator:
             if gate in ("ida2", "ida3") and self.trader.on:
                 a = as_of + pd.Timedelta(minutes=30)
                 z = market_time(self.cfg, "ida3", "gate", day) - pd.Timedelta(minutes=30) if gate == "ida2" else idx[-1]
-                m, c, o = self.trader.trade(day, idx, prev + cont_mw, soc_actual, a, z, strategy.perfect)
+                m, c, o = self.trader.trade(day, idx, prev + cont_mw, soc_actual, a, z, strategy.perfect,
+                                            getattr(strategy, "mid_curve", None))
                 cont_mw, cont_cash = cont_mw + m, cont_cash + c
                 cont_orders += o
         if band is None:

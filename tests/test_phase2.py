@@ -261,3 +261,11 @@ def test_fill_robust_sales_need_charge_or_confirmed_purchases(cfg):
     safe = solve_scenarios(inps, [0.5, 0.5], bat, NO_FEES, curve_stage="da", robust=True)
     assert free.scen_trade.max() > 1.0
     assert safe.scen_trade.max() < 1e-6
+
+
+def test_continuous_limits_respect_the_value_kept_past_midnight():
+    from bess.continuous import ContinuousTrader
+    curve = (np.array([0.0, 20.0, 40.0]), np.array([0.0, 3000.0, 4000.0]))
+    below, above = ContinuousTrader._marginal(curve, 20.0)
+    assert below == pytest.approx(150.0) and above == pytest.approx(50.0)
+    assert ContinuousTrader._marginal(None, 20.0) == (0.0, np.inf)

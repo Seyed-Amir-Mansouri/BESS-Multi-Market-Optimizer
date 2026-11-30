@@ -77,6 +77,8 @@ class Stochastic(LightGBM):
             return self.bids(ctx, self.solve(ctx, v))
         self.plan_end = float(plan.soc[-1])
         self.plan_soc = plan.soc
+        cs = [i.end_curve for i in inps if i.end_curve is not None]
+        self.mid_curve = (cs[0][0], np.mean([c[1] for c in cs], axis=0)) if cs else None
         if self.single != "off" and plan.scen_trade is not None:
             return self.single_bids(ctx, plan)
         return self.bids(ctx, plan)
