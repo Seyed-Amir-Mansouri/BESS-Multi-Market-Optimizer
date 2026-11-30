@@ -108,6 +108,16 @@ def cmd_parse(cfg, args):
     return 0
 
 
+def cmd_curves(cfg, args):
+    from .data.curves import CurveStore
+    start, end = _dates(cfg, args)
+    cs = CurveStore(cfg, _store(cfg))
+    for k, v in cs.build(start, end, force=args.force).items():
+        print(f"   {k:10s} {v:>12,} curve steps")
+    print(f"   volumes    {cs.volumes(start, end):>12,} rows in store")
+    return 0
+
+
 def cmd_fill(cfg, args):
     from .data.fill import run_fill
     out = run_fill(_store(cfg), cfg)
@@ -298,6 +308,11 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("source", nargs="?", default="all", choices=SOURCES + ["all"])
     pa.add_argument("--start"); pa.add_argument("--end")
     pa.set_defaults(fn=cmd_parse)
+
+    cu = sub.add_parser("curves", help="build compact auction curves and cleared volumes from OMIE archives")
+    cu.add_argument("--start"); cu.add_argument("--end")
+    cu.add_argument("--force", action="store_true")
+    cu.set_defaults(fn=cmd_curves)
 
     sub.add_parser("fill", help="fill gaps and list unavailable market days").set_defaults(fn=cmd_fill)
 

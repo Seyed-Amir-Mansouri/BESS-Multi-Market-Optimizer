@@ -1,3 +1,4 @@
+import pytest
 from datetime import date
 
 import pandas as pd
@@ -80,3 +81,18 @@ def test_yearly_zip(cfg, store):
     OmieDownloader(cfg, store, http=http).download(days[0], days[1])
     assert len(store.load(series="da_price_es")) == 48
     assert not any("marginalpdbc_20240101.1" in u for u in http.calls)
+
+
+def test_reclear_moves_from_the_published_price_along_the_curves():
+    from bess.data.curves import reclear
+    sup = pd.DataFrame({"price": [10.0, 20.0, 30.0], "mw": [100.0, 50.0, 100.0], "cum_start": [900.0, 1000.0, 1050.0]})
+    dem = pd.DataFrame({"price": [40.0, 25.0, 15.0], "mw": [1000.0, 40.0, 100.0], "cum_start": [0.0, 1000.0, 1040.0]})
+    assert reclear(sup, dem, [], [], 22.0)[0] == 22.0
+    p, s, b = reclear(sup, dem, [(-500.0, 20.0)], [], 20.0)
+    assert p == 20.0 and s == [20.0]
+    p, s, b = reclear(sup, dem, [(-500.0, 200.0)], [], 20.0)
+    assert p < 20.0 and s == [200.0]
+    p, s, b = reclear(sup, dem, [], [(500.0, 30.0)], 20.0)
+    assert p == 30.0 and b == [30.0]
+    p, s, b = reclear(sup, dem, [(25.0, 30.0)], [], 20.0)
+    assert p == 20.0 and s == [0.0]
