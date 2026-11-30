@@ -223,6 +223,7 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
     out = {}
     x = np.zeros(n)
     revenue = np.zeros(n)
+    sales = np.zeros(n)
     traded = 0.0
     for st in STAGES:
         t = np.asarray(trades.get(st, np.zeros(n)), float)
@@ -230,6 +231,7 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
         t = np.where(np.isnan(p), 0.0, t)
         out[st] = float(np.nansum(p * t) * dt)
         revenue += np.nan_to_num(p * t)
+        sales += np.nan_to_num(p * np.maximum(t, 0.0))
         traded += float(np.abs(t).sum() * dt)
         x += t
     q = np.zeros(n) if rebal is None else np.asarray(rebal, float)
@@ -240,6 +242,7 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
         qp = np.where(np.isnan(m), qp, m - np.sign(q) * slippage)
     out["rebalance"] = float((q * qp).sum() * dt)
     revenue += q * qp
+    sales += np.maximum(q, 0.0) * qp
     traded += float(np.abs(q).sum() * dt)
     x += q
     d = np.zeros(n) if dev is None else np.asarray(dev, float)
@@ -248,6 +251,7 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
     ip = np.where(d > 0, il, ish) * d
     out["imbalance"] = float(ip.sum() * dt)
     revenue += ip
+    sales += np.where(d > 0, ip, 0.0)
     out["imbalance_mwh"] = float(np.abs(d).sum() * dt)
     x += d
     cap_up, cap_dn = act["cap_up"].to_numpy(), act["cap_dn"].to_numpy()
@@ -281,7 +285,7 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
         miss[i] += cut * dt
         used += dis[i] * dt
     out["afrr_energy"] = float((e_up * a_up - e_dn * a_dn).sum() * dt)
-    out["tax"] = -fees.ivpee * ivpee_base(revenue, np.nan_to_num(cap_up), np.nan_to_num(cap_dn), r_up, r_dn,
+    out["tax"] = -fees.ivpee * ivpee_base(sales if fees.gross else revenue, np.nan_to_num(cap_up), np.nan_to_num(cap_dn), r_up, r_dn,
                                           a_up, a_dn, e_up, e_dn, dt)
     out["degradation"] = -float((ch.sum() * bat.deg_c + dis.sum() * bat.deg_d) * dt)
     out["fees"] = -float(dis.sum() * dt * fees.toll_discharge + ch.sum() * dt * fees.toll_charge

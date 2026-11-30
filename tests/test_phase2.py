@@ -164,14 +164,15 @@ def test_hourly_band_with_varying_ratio(cfg):
     assert plan.r_up.max() > 0.5
 
 
-def test_ivpee_on_net_revenue_and_afrr_income(cfg):
+@pytest.mark.parametrize("gross,energy", [(False, 5.0), (True, 100.0)])
+def test_ivpee_on_energy_and_afrr_income(cfg, gross, energy):
     bat = Battery.from_config(cfg)
-    fees = Fees(0.0, 0.0, 0.0, 0.07)
+    fees = Fees(0.0, 0.0, 0.0, 0.07, gross=gross)
     act = pd.DataFrame({"da": 100.0, "ida1": 95.0, "ida2": np.nan, "ida3": np.nan, "cap_up": 10.0, "cap_dn": 6.0,
                         "share_up": 0.0, "share_dn": 0.0, "e_up": 0.0, "e_dn": 0.0}, index=_idx())
     trades = {"da": np.full(4, 1.0), "ida1": np.full(4, -1.0)}
     out, _ = settle(act, trades, np.full(4, 2.0), np.full(4, 1.0), 5.0, bat, fees, 100.0)
-    assert out["tax"] == pytest.approx(-0.07 * (4 * 5.0 + 4 * 26.0) * 0.25)
+    assert out["tax"] == pytest.approx(-0.07 * (4 * energy + 4 * 26.0) * 0.25)
 
 
 def test_ivpee_schedule(cfg):

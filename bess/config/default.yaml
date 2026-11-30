@@ -171,7 +171,8 @@ fees:
   ivpee_rate:
     value: 0.07
     schedule: {"2024-01-01": 0.035, "2024-04-01": 0.0525, "2024-07-01": 0.07}
-    applies_to: net_energy_revenue_per_qh_and_afrr_income
+    base: gross_sales
+    base_note: "gross_sales taxes every sale leg (DA, IDA, continuous, imbalance and aFRR income) without subtracting charging cost, as Law 15/2012 defines the base as income from electricity fed into the grid; net_per_qh taxes positive net energy revenue per quarter-hour. To be confirmed with a tax adviser." 
     verified: partial
     note: "Ley 15/2012, 7%. RDL 8/2023: base reduced 50% in 2024 Q1 and 25% in 2024 Q2. DGT V1602-13: secondary reserve payments taxable, deviations reduce the base. No ruling found for storage."
   access_toll_charging_eur_per_mwh:

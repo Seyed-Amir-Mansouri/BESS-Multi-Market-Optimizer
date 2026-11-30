@@ -241,7 +241,8 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
         if st in inp.fixed:
             x = lp.var(n, inp.fixed[st], inp.fixed[st])
             fx = np.asarray(inp.fixed[st], float)
-            rev_const += _clean(inp.price[st]) * (fx - prev_val) * dt
+            step = fx - prev_val
+            rev_const += _clean(inp.price[st]) * (np.maximum(step, 0.0) if fees.gross else step) * dt
             prev_val = fx
             pos[st] = x
             prev = x
@@ -268,7 +269,7 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
             b = lp.var(n, 0.0, tub, cost=w * (p * dt + fees.market * dt))
             if shared is not None and st != current:
                 shared[st] = (s, b)
-        rev_terms += [(-p * dt, s), (p * dt, b)]
+        rev_terms += [(-p * dt, s)] if fees.gross else [(-p * dt, s), (p * dt, b)]
         x = lp.var(n, -P, P)
         terms = [(1.0, x), (-1.0, s), (1.0, b)]
         if prev is not None:
