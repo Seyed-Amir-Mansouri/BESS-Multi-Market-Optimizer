@@ -145,7 +145,7 @@ class Store:
             params.append(pd.Timestamp(end, tz="UTC") if pd.Timestamp(end).tzinfo is None else pd.Timestamp(end))
         if as_of is not None:
             t = pd.Timestamp(as_of)
-            where.append("published_at <= ?")
+            where.append("published_at < ?")
             params.append(t if t.tzinfo else t.tz_localize("UTC"))
         sql = f"SELECT * FROM {scan}"
         if where:

@@ -104,7 +104,7 @@ def test_model_edge_compares_with_naive_on_past_days():
     assert e.asof(pd.Timestamp("2025-12-04")) < 0
 
 
-def test_recent_error_uses_only_values_published_by_the_gate():
+def test_recent_error_uses_only_values_published_before_the_gate():
     from bess.features import NEVER, NS, Panel
     p = Panel.__new__(Panel)
     p.days = np.array([0, 1])
@@ -116,7 +116,7 @@ def test_recent_error_uses_only_values_published_by_the_gate():
     p.pub = {"act": pub, "fc": np.full((2, NS), 0, dtype=np.int64)}
     t = np.array([NEVER - 1, pub[1, 3]])
     out = p.recent_error("act", "fc", t, 8)
-    assert out[1] == pytest.approx((4 * 6.0 + 4 * 16.0) / 8)
+    assert out[1] == pytest.approx((5 * 6.0 + 3 * 16.0) / 8)
     assert out[0] == pytest.approx(6.0)
 
 
@@ -217,3 +217,15 @@ def test_unheld_auction_stays_in_plan_and_clears_nothing(cfg, store):
     bids = pd.DataFrame({"market": "ida1", "delivery_start": md.index(day)[:4], "side": "sell", "price": -500.0,
                          "quantity_mw": 1.0})
     assert clear(bids, md.day(day)["ida1"], "sell").sum() == 0.0
+
+
+def test_gate_sends_nothing_when_an_earlier_result_is_unpublished():
+    from types import SimpleNamespace
+    from bess.market_simulator import Simulator
+    idx = pd.date_range("2026-01-01", periods=4, freq=QH, tz="UTC")
+    gate = pd.Timestamp("2026-01-01 10:00", tz="UTC")
+    sim = Simulator.__new__(Simulator)
+    sim.md = SimpleNamespace(pubs=pd.DataFrame({"da": [gate - pd.Timedelta("1h")] * 4, "ida1": [gate] * 4}, index=idx))
+    assert sim.confirmed(idx, {"da": np.ones(4)}, gate)
+    assert not sim.confirmed(idx, {"da": np.ones(4), "ida1": np.ones(4)}, gate)
+    assert sim.confirmed(idx, {"da": np.ones(4), "ida1": np.zeros(4)}, gate)

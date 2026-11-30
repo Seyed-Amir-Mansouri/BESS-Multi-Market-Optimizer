@@ -14,7 +14,7 @@ def known(md: MarketData, col: str, day, as_of: pd.Timestamp) -> np.ndarray:
     idx = md.index(day)
     v = md.values.loc[idx, col].to_numpy(dtype=float)
     p = md.pubs.loc[idx, col]
-    return np.where((p <= as_of).to_numpy(), v, np.nan)
+    return np.where((p < as_of).to_numpy(), v, np.nan)
 
 
 def profile(md: MarketData, col: str, day, as_of: pd.Timestamp, n_days: int = 1, lookback: int = 21) -> np.ndarray:

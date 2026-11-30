@@ -81,3 +81,14 @@ def test_weather_lead2_covers_d_at_da_gate_lead1_does_not(cfg, store):
     known = store.load(as_of=gate)
     assert (known["series"] == "wx.zaragoza.wind_speed_100m.d2").sum() == 24
     assert (known["series"] == "wx.zaragoza.wind_speed_100m.d1").sum() < 24
+
+
+def test_as_of_excludes_records_published_at_the_gate(cfg, store):
+    import pandas as pd
+    t = pd.Timestamp("2026-01-02 11:00", tz="UTC")
+    store.write(pd.DataFrame({
+        "source": "test", "dataset": "test", "series": "x", "delivery_start": [t], "delivery_end": [t + pd.Timedelta("15min")],
+        "resolution_min": 15, "value": [1.0], "unit": "EUR/MWh", "published_at": [t], "pub_source": "rule",
+        "fetched_at": [t]}))
+    assert store.load(series="x", as_of=t).empty
+    assert len(store.load(series="x", as_of=t + pd.Timedelta("1s"))) == 1

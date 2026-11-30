@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 from .battery import Battery, Fees, ivpee_base
-from .bids import clear
+from .bids import COLUMNS, clear
 from .config import Config
 from .data.pubtime import market_time
 from .data.store import Store
@@ -357,6 +357,15 @@ class Simulator:
                       guard=self.guard, guard_lag=self.guard_lag, sign=sign, imb=self.imb, dev_out=dev)
         return q, dev
 
+    def confirmed(self, idx: pd.DatetimeIndex, trades: dict, as_of: pd.Timestamp) -> bool:
+        """Whether every earlier auction with a cleared trade had its result published before the gate."""
+        for st, t in trades.items():
+            if np.any(np.abs(t) > 0) and st in self.md.pubs:
+                pub = self.md.pubs.loc[idx, st]
+                if pub.notna().any() and pub.max() >= as_of:
+                    return False
+        return True
+
     def run_day(self, day: date, strategy, soc_plan: float, soc_actual: float):
         idx = self.md.index(day)
         act = self.md.day(day)
@@ -389,7 +398,7 @@ class Simulator:
                 soc0 = self.soc_estimate(as_of, soc_plan) if self.tracking else soc_plan
             ctx = Context(day=day, gate=gate, as_of=as_of, index=idx, soc0=soc0, fixed=ctx_fixed, band=band, own=own)
             strategy.plan_soc = None
-            b = strategy.decide(ctx)
+            b = strategy.decide(ctx) if self.confirmed(idx, trades, as_of) else pd.DataFrame(columns=COLUMNS)
             if strategy.plan_soc is not None:
                 plans.append((as_of, np.array(strategy.plan_soc, float)))
             if not b.empty:
