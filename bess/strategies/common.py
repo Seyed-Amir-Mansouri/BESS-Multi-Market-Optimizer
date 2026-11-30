@@ -100,20 +100,23 @@ class Strategy:
         return float(max(np.nanmean(da), 0.0)) if np.isfinite(da).any() else None
 
     def end_curve(self, ctx: Context, v: dict) -> tuple | None:
-        """Value of the energy left at midnight from a one-day plan on today's day-ahead prices."""
+        """Value of the energy left at midnight from a one-day plan on today's day-ahead prices or the next day's forecast."""
         sim = self.cfg["simulator"]
         if sim.get("end_of_day", "target") != "curve":
             return None
-        da = np.asarray(v["da"], float)
+        col = "da_next" if sim.get("next_day_prices", "today") == "forecast" and "da_next" in v else "da"
+        da = np.asarray(v[col], float)
         if not np.isfinite(da).any():
             return None
-        key = (ctx.day, ctx.gate, float(np.nansum(da)))
-        if getattr(self, "_curve_key", None) != key:
+        key = (ctx.day, ctx.gate, col, da.round(6).tobytes())
+        cache = getattr(self, "_curves", None)
+        if cache is None or cache[0] != (ctx.day, ctx.gate):
+            cache = self._curves = ((ctx.day, ctx.gate), {})
+        if key not in cache[1]:
             da = np.where(np.isnan(da), np.nanmean(da), da)
             socs = np.linspace(self.bat.soc_min, self.bat.soc_max, int(sim.get("end_curve_points", 5)))
-            self._curve = (socs, next_day_value(da, self.bat, self.fees.on(ctx.day), socs))
-            self._curve_key = key
-        return self._curve
+            cache[1][key] = (socs, next_day_value(da, self.bat, self.fees.on(ctx.day), socs))
+        return cache[1][key]
 
     def solve(self, ctx: Context, v: dict) -> Plan:
         inp = self.day_input(ctx, v)

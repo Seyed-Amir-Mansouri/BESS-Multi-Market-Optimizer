@@ -353,6 +353,8 @@ simulator:
     note: "at the start of each quarter-hour the battery deviates from its schedule when the forecast gain of being long or short over the latest auction price exceeds the threshold; the forecast uses the previous quarter's aFRR activation and imbalance prices from price_lag_qh quarters back"
   end_of_day: curve
   end_curve_points: 5
+  next_day_prices: today
+  next_day_prices_note: "Prices the midnight value curve is built on. today uses the day's own day-ahead prices or forecast. forecast uses the next day's day-ahead forecast (target da_next, sampled with the day's paths) and the published next-day prices once they are out before a gate."
   end_of_day_note: "target forces the target charge at every midnight. curve values the charge left at midnight by a one-day plan on day-ahead prices (perfect foresight uses the next day's actual prices) and falls back to the target when that solve has no feasible plan. curve with soc_estimate cleared beat target with plan by 3.7% on quick and 4.0% on eval."
   soc_estimate: cleared
   soc_estimate_note: "Start-of-day charge used by the gates before the day: plan adds the rest of the previous day's last plan to the metered charge; cleared adds the charge change of the positions already cleared."
@@ -412,6 +414,7 @@ forecast:
       ida1: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
       ida2: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
       ida3: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+      da_next: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
     note: "Each level is the quantile model's own forecast plus a conformal offset from the scaled errors of the days from window_days to lag_days before delivery, recomputed every day. adapt_rate nudges each level by how far the last known days missed it. native false rebuilds all levels from the q10 to q90 width instead."
   lgbm:
     n_estimators: 250
@@ -438,6 +441,7 @@ forecast:
     share_dn: [da, ida1, afrr_capacity, ida2, ida3]
     e_up: [da, ida1, afrr_capacity, ida2, ida3]
     e_dn: [da, ida1, afrr_capacity, ida2, ida3]
+    da_next: [da, ida1, afrr_capacity, ida2, ida3]
   bounds:
     cap_up: [0.0, null]
     cap_dn: [0.0, null]

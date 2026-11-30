@@ -17,6 +17,7 @@ from .timeutils import local_midnight_utc
 NS = 96
 NEVER = np.iinfo(np.int64).max
 PRICES = ["da", "ida1", "ida2", "ida3"]
+NEXT = "da_next"
 
 
 def _ns(p) -> np.ndarray:
@@ -178,9 +179,15 @@ class Panel:
                 out[i] = e[lo:hi][ok][-k:].mean()
         return out
 
+    def target(self, name: str) -> np.ndarray:
+        """Values of a target per day and slot; the next day's day-ahead price for da_next."""
+        if name == NEXT:
+            return np.vstack([self.val["da"][1:], np.full((1, NS), np.nan)]).ravel()
+        return self.val[name].ravel()
+
     def naive(self, target: str, X: pd.DataFrame) -> np.ndarray:
         """Phase 2 naive forecast of a target from the gate features."""
-        if target in PRICES:
+        if target in PRICES or target == NEXT:
             return X["da_d0"].fillna(X["da_lag1"]).to_numpy()
         if target in ("cap_up", "cap_dn", "ratio_up"):
             return X[f"{target}_d0"].fillna(X[f"{target}_lag1"]).to_numpy()

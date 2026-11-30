@@ -10,11 +10,24 @@ from .market_simulator import MarketData
 
 
 def known(md: MarketData, col: str, day, as_of: pd.Timestamp) -> np.ndarray:
-    """Actual values of the day that were published by `as_of`."""
+    """Actual values of the day that were published by `as_of`; da_next reads the next day's day-ahead price by slot."""
+    if col == "da_next":
+        return known_next(md, day, as_of)
     idx = md.index(day)
     v = md.values.loc[idx, col].to_numpy(dtype=float)
     p = md.pubs.loc[idx, col]
     return np.where((p < as_of).to_numpy(), v, np.nan)
+
+
+def known_next(md: MarketData, day, as_of: pd.Timestamp) -> np.ndarray:
+    """Next day's day-ahead prices published by `as_of`, on the slots of the day."""
+    slots = md.slot.loc[md.index(day)].to_numpy()
+    nxt = md.index(day + timedelta(days=1))
+    if not len(nxt):
+        return np.full(len(slots), np.nan)
+    v = md.values.loc[nxt, "da"].where((md.pubs.loc[nxt, "da"] < as_of).to_numpy())
+    by = v.groupby(md.slot.loc[nxt].to_numpy()).mean()
+    return by.reindex(slots).to_numpy(dtype=float)
 
 
 def profile(md: MarketData, col: str, day, as_of: pd.Timestamp, n_days: int = 1, lookback: int = 21) -> np.ndarray:
@@ -50,7 +63,8 @@ def latest(md: MarketData, col: str, day, as_of: pd.Timestamp, n_days: int = 1) 
 def naive(md: MarketData, day, as_of: pd.Timestamp, activation_days: int = 7) -> dict:
     """Point forecasts for every input of the daily model."""
     da = latest(md, "da", day, as_of)
-    out = {"da": da, "ida1": da.copy(), "ida2": da.copy(), "ida3": da.copy()}
+    nxt = known_next(md, day, as_of)
+    out = {"da": da, "ida1": da.copy(), "ida2": da.copy(), "ida3": da.copy(), "da_next": np.where(np.isnan(nxt), da, nxt)}
     for c in ("cap_up", "cap_dn", "ratio_up"):
         out[c] = latest(md, c, day, as_of)
     for c in ("share_up", "share_dn", "e_up", "e_dn"):
@@ -146,7 +160,7 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
 
     from lightgbm import LGBMRegressor
 
-    from .features import NS, PRICES, Panel
+    from .features import NEXT, NS, PRICES, Panel
     from .market_simulator import GATES
 
     fc = cfg["forecast"]
@@ -163,7 +177,7 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
     params = dict(fc["lgbm"])
     targets = targets or list(fc["gates"])
     if quantiles:
-        targets = [t for t in targets if t in PRICES]
+        targets = [t for t in targets if t in PRICES or t == NEXT]
     surprise = bool(fc.get("da_surprise"))
     gap = bool(fc.get("ida_gap_at_da"))
     da_pred = _da_predictions(cfg, panel) if surprise or gap else None
@@ -177,10 +191,12 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
             full["da_surprise"] = full["da_d0"].to_numpy() - da_pred
         X = full.loc[:, full.notna().any()]
         for target in pairs:
-            y = panel.val[target].ravel()
+            y = panel.target(target)
             nv = panel.naive(target, full)
             base = base_tr = None
-            if target in PRICES[1:] and gate != "da":
+            if target == NEXT:
+                base = base_tr = nv
+            elif target in PRICES[1:] and gate != "da":
                 base = base_tr = full["da_d0"].to_numpy()
             elif gap and not quantiles and target in PRICES[1:]:
                 base, base_tr = da_pred, panel.val["da"].ravel()
@@ -190,7 +206,7 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
                 te = (day_col >= f0) & (day_col < f1)
                 if not te.any():
                     continue
-                tr = (day_col < f0 - embargo) & ~np.isnan(yt)
+                tr = (day_col < f0 - embargo - timedelta(days=int(target == NEXT))) & ~np.isnan(yt)
                 if window is not None:
                     tr &= day_col >= f0 - embargo - window
                 pred = np.full(te.sum(), np.nan)
@@ -214,7 +230,11 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
                 log(f"{target} @ {gate} done")
     out = pd.concat(rows, ignore_index=True)
     if save:
-        out.to_parquet(quantiles_path(cfg) if quantiles else predictions_path(cfg), index=False)
+        path = quantiles_path(cfg) if quantiles else predictions_path(cfg)
+        old = pd.read_parquet(path) if path.exists() else pd.DataFrame()
+        if not old.empty:
+            old = old[~old["target"].isin(out["target"].unique())]
+        pd.concat([old, out], ignore_index=True).to_parquet(path, index=False)
     return out
 
 

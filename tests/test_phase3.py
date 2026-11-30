@@ -331,3 +331,33 @@ def test_gap_split_adds_up():
     f = lambda p: pd.DataFrame({"day": ["2026-08-01", "2026-08-02"], "excluded": False, "profit": p})
     r = gap_split(f([40.0, 40.0]), f([100.0, 100.0]), f([90.0, 90.0]), f([70.0, 70.0]))
     assert r["gap"] == 120.0 and r["day_ahead"] == 60.0 and r["continuous"] == 20.0 and r["intraday_auctions"] == 40.0
+
+
+def test_next_day_forecast_ignores_the_next_day_at_every_gate(cfg, store, tmp_path):
+    cfg = _small(cfg)
+    cfg.raw["forecast"]["gates"]["da_next"] = ["da", "ida1", "ida2", "ida3"]
+    _write(cfg, store, DAYS)
+    a = walk_forward(cfg, store, date(2025, 12, 1), DAYS[-1], ["da_next"])
+    assert set(a["gate"]) == {"da", "ida1", "ida2", "ida3"} and a["pred"].notna().any()
+    from bess.data.store import Store
+    other = Store(tmp_path / "other")
+    cut = date(2025, 12, 5)
+    _write(cfg, other, DAYS, shift=lambda d: 500.0 if d >= cut else 0.0)
+    b = walk_forward(cfg, other, date(2025, 12, 1), DAYS[-1], ["da_next"])
+    early = lambda x: x[x["day"] < str(cut)].sort_values(["gate", "day", "slot"])["pred"].to_numpy()
+    assert np.allclose(early(a), early(b), equal_nan=True)
+    late = lambda x: x[x["day"] == str(cut - timedelta(days=1))]["actual"].to_numpy()
+    assert np.allclose(late(b) - late(a), 500.0)
+
+
+def test_next_day_prices_are_known_only_after_their_publication(cfg, store):
+    from bess.forecast import known_next
+    _write(cfg, store, DAYS)
+    md = MarketData(store, cfg, DAYS[0], DAYS[-1])
+    d = DAYS[5]
+    pub = market_time(cfg, "da", "results", d + timedelta(days=1))
+    assert np.isnan(known_next(md, d, pub)).all()
+    v = known_next(md, d, pub + pd.Timedelta(seconds=1))
+    assert np.allclose(v, md.values.loc[md.index(d + timedelta(days=1)), "da"].to_numpy())
+    for g in ("da", "ida1", "ida2", "ida3"):
+        assert np.isnan(known_next(md, d, market_time(cfg, g, "gate", d))).all()

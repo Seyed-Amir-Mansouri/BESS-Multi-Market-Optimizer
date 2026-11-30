@@ -27,6 +27,8 @@ class Stochastic(LightGBM):
             quant = bias_corrected(cfg, quant, tuple(c for c in quant.columns if c[:1] == "q" and c[1:].isdigit()), raw)
         cal = calibrate(cfg, pred, quant) if cfg["scenarios"].get("method") == "quantile" else None
         self.gen = ScenarioGenerator(ErrorModel(pred, cfg, quant if cfg["scenarios"].get("conditional") else None), cfg, cal)
+        if cfg["simulator"].get("next_day_prices", "today") == "forecast" and self.gen.only:
+            self.gen.only = list(self.gen.only) + ["da_next"]
         self.shortfall = float(cfg["simulator"]["shortfall_penalty_eur_per_mwh"])
         self.n_scen = []
         self.fallbacks = 0

@@ -1,6 +1,8 @@
 """Scenario generation by joint whole-day error bootstrap and k-medoids reduction."""
 from __future__ import annotations
 
+from datetime import timedelta
+
 import numpy as np
 
 from .uncertainty import ErrorModel
@@ -94,6 +96,7 @@ class ScenarioGenerator:
         i = c.pos.get(str(day)) if c is not None else None
         if i is None or not c.ready(i):
             return None
-        past = [c.pos.get(str(d)) for d in self.errors.days[rows]]
+        last = day - timedelta(days=1 + int(target == "da_next"))
+        past = [c.pos.get(str(d)) if d <= last else None for d in self.errors.days[rows]]
         u = np.array([c.pit[j] if j is not None else np.full(c.pit.shape[1], 0.5) for j in past])
         return np.nan_to_num(c.errors(np.where(np.isnan(u), 0.5, u), i))
