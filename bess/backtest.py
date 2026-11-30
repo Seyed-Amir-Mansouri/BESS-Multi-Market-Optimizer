@@ -62,15 +62,21 @@ def simulate(cfg: Config, store: Store, strategy: str, start: date, end: date | 
     """Daily results and bids of one continuous window starting at the target charge."""
     md = MarketData(store, cfg, start - timedelta(days=30), end or cfg.data_end())
     cols = end_cols(cfg)
-    end = min(end or md.last_day(cols), md.last_day(cols))
+    end = min(end or md.last_day(["da"]), md.last_day(["da"]))
     sim = Simulator(md, cfg)
     strat = STRATEGIES[strategy](md, cfg)
     soc_plan = soc_actual = Battery.from_config(cfg).soc_target
     rows, bids = [], []
     t0 = time.time()
     for i, day in enumerate(daterange(start, end)):
+        missing = [c for c in cols if md.day_count[c].get(day, 0) == 0]
+        if "da" in missing:
+            rows.append({"day": str(day), "excluded": True, "regime": regime(cfg, day), "dropped": "no day-ahead prices"})
+            continue
         res, b, soc_actual, soc_plan = sim.run_day(day, strat, soc_plan, soc_actual)
         res["excluded"] = excluded(cfg, day)
+        res["dropped"] = ""
+        res["missing"] = ",".join(missing)
         res["regime"] = regime(cfg, day)
         rows.append(res)
         if not b.empty:
@@ -110,11 +116,40 @@ def compare(results: dict) -> pd.DataFrame:
         k = r[r["day"].astype(str).isin(days)]
         rows.append({"strategy": name, "days": len(k), "profit": k["profit"].sum(), "penalty": k["penalty"].sum(),
                      "shortfall_mwh": k["shortfall_mwh"].sum()})
+        daily = k["profit"].to_numpy()
+        worst = max(int(round(0.1 * len(daily))), 1) if len(daily) else 0
+        rows[-1]["worst10_day"] = float(pd.Series(daily).nsmallest(worst).mean()) if worst else float("nan")
     out = pd.DataFrame(rows)
     if "pf" in results:
         ref = out.loc[out["strategy"] == "pf", "profit"].iloc[0]
         out["pct_of_pf"] = 100 * out["profit"] / ref if ref else float("nan")
+        out["gap_eur"] = ref - out["profit"]
     return out
+
+
+def monthly(results: dict) -> pd.DataFrame:
+    """Profit per month and strategy on common days, with the share of perfect foresight."""
+    days = None
+    for r in results.values():
+        d = set(r.loc[~r["excluded"], "day"].astype(str))
+        days = d if days is None else days & d
+    out = pd.DataFrame({name: r[r["day"].astype(str).isin(days)].assign(month=lambda x: x["day"].astype(str).str[:7])
+                        .groupby("month")["profit"].sum() for name, r in results.items()})
+    if "pf" in out:
+        for name in results:
+            if name != "pf":
+                out[f"{name}_pct_of_pf"] = 100 * out[name] / out["pf"]
+    return out
+
+
+def dropped(results: dict) -> pd.DataFrame:
+    """Days left out of any strategy, with the reason."""
+    rows = []
+    for name, r in results.items():
+        if "dropped" in r:
+            d = r[r["dropped"].fillna("") != ""]
+            rows += [{"strategy": name, "day": x.day, "reason": x.dropped} for x in d.itertuples()]
+    return pd.DataFrame(rows, columns=["strategy", "day", "reason"])
 
 
 def load_results(cfg: Config, strategy: str, tag: str | None = None) -> pd.DataFrame:

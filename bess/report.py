@@ -266,6 +266,9 @@ def build_backtest_report(cfg: Config, out_path: Path) -> Path:
             tiles.append(f'<div class="tile"><div class="v">{r["profit"].sum() / years / power / 1000:,.1f} k&euro;</div><div class="l">{esc(s)} per MW-year</div></div>')
             if pf is not None and s != "pf" and pf["profit"].sum():
                 tiles.append(f'<div class="tile"><div class="v">{r["profit"].sum() / pf["profit"].sum():.1%}</div><div class="l">{esc(s)} capture rate</div></div>')
+                tiles.append(f'<div class="tile"><div class="v">{pf["profit"].sum() - r["profit"].sum():,.0f} &euro;</div><div class="l">{esc(s)} gap to foresight</div></div>')
+            k = max(int(round(0.1 * len(r))), 1)
+            tiles.append(f'<div class="tile"><div class="v">{r["profit"].nsmallest(k).mean():,.0f} &euro;</div><div class="l">{esc(s)} worst 10% of days, mean</div></div>')
         b.append(f'<div class="tiles">{"".join(tiles)}</div>')
 
         b.append("<h2>Value per market</h2>")
@@ -297,6 +300,12 @@ def build_backtest_report(cfg: Config, out_path: Path) -> Path:
                     mon[f"{s} capture"] = mon[f"{s} profit"] / mon["pf profit"]
         b.append(table(mon.reset_index().rename(columns={"day": "month"}),
                        fmt={c: ("{:.1%}" if "capture" in c else "{:,.2f}" if "cycles" in c else "{:,.0f}") for c in mon.columns}))
+
+        drop = [(s, d, why) for s, r in res.items() if "dropped" in r
+                for d, why in zip(r["day"], r["dropped"].fillna("")) if why]
+        if drop:
+            b.append("<h2>Days left out</h2>")
+            b.append(table(pd.DataFrame(drop, columns=["strategy", "day", "reason"])))
 
         b.append("<h2>Operation</h2>")
         op = pd.DataFrame({s: {"cycles per day": r["cycles"].mean(), "band up MW": r["band_up_mw"].mean(),

@@ -126,9 +126,13 @@ def _strategies(arg):
 
 
 def _print_compare(results):
-    from .backtest import compare
-    t = compare(results)
-    print(t.to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
+    from .backtest import compare, dropped, monthly
+    fmt = lambda x: f"{x:,.1f}"
+    print(compare(results).to_string(index=False, float_format=fmt))
+    print(monthly(results).to_string(float_format=fmt))
+    d = dropped(results)
+    if not d.empty:
+        print(d.to_string(index=False))
 
 
 def cmd_backtest(cfg, args):

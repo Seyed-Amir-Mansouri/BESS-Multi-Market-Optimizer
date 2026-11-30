@@ -249,3 +249,18 @@ def test_features_unchanged_when_later_publications_change(cfg, store, tmp_path,
     pd.testing.assert_frame_equal(a, b)
     nxt = slice((i + 2) * NS, (i + 3) * NS)
     assert not fa.features(gate).iloc[nxt].equals(fb.features(gate).iloc[nxt])
+
+
+def test_compare_reports_gap_worst_days_months_and_dropped():
+    from bess.backtest import compare, dropped, monthly
+    days = [f"2026-0{m}-{d:02d}" for m in (7, 8) for d in range(1, 11)]
+    pf = pd.DataFrame({"day": days, "excluded": False, "profit": 100.0, "penalty": 0.0, "shortfall_mwh": 0.0, "dropped": ""})
+    st = pf.assign(profit=np.r_[np.full(19, 50.0), [-10.0]])
+    st.loc[0, ["excluded", "dropped"]] = [True, "no day-ahead prices"]
+    t = compare({"pf": pf, "sto": st}).set_index("strategy")
+    assert t.loc["sto", "days"] == 19
+    assert t.loc["sto", "gap_eur"] == pytest.approx(19 * 100 - (18 * 50 - 10))
+    assert t.loc["sto", "worst10_day"] == pytest.approx((50 - 10) / 2)
+    m = monthly({"pf": pf, "sto": st})
+    assert m.loc["2026-07", "sto_pct_of_pf"] == pytest.approx(50.0)
+    assert list(dropped({"pf": pf, "sto": st})["day"]) == [days[0]]
