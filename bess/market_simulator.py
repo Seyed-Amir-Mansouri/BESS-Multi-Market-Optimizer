@@ -217,7 +217,7 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
            penalty: float, dt: float = 0.25, tol: float = 1e-3, rebal: np.ndarray | None = None,
            spread: float = 0.0, budget: float | None = None, mic: np.ndarray | None = None,
            slippage: float = 0.0, imbalance: tuple | None = None, guard: float | None = None,
-           guard_lag: int = 2, dev: np.ndarray | None = None) -> tuple[dict, np.ndarray]:
+           guard_lag: int = 2, dev: np.ndarray | None = None, detail: dict | None = None) -> tuple[dict, np.ndarray]:
     """Realised cash flows and state of charge of one day."""
     n = len(act)
     out = {}
@@ -291,13 +291,35 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
     out["fees"] = -float(dis.sum() * dt * fees.toll_discharge + ch.sum() * dt * fees.toll_charge
                          + traded * fees.market)
     if imbalance is None:
-        out["penalty"] = -float((miss * (np.abs(da) + penalty)).sum())
+        pen = -(miss * (np.abs(da) + penalty))
     else:
         long_ = miss - short
         ps = np.where(np.isnan(imbalance[0]), np.abs(da) + penalty, imbalance[0])
         pl = np.where(np.isnan(imbalance[1]), da, imbalance[1])
         lost = e_up * np.minimum(short, a_up * dt) - e_dn * np.minimum(long_, a_dn * dt)
-        out["penalty"] = -float((short * ps - long_ * pl + lost).sum())
+        pen = -(short * ps - long_ * pl + lost)
+    out["penalty"] = float(pen.sum())
+    if detail is not None:
+        afrr = (np.maximum(np.nan_to_num(cap_up), 0) * r_up + np.maximum(np.nan_to_num(cap_dn), 0) * r_dn
+                + np.maximum(e_up, 0) * a_up + np.maximum(-e_dn, 0) * a_dn)
+        for st in STAGES:
+            t = np.where(np.isnan(act[st].to_numpy()), 0.0, np.asarray(trades.get(st, np.zeros(n)), float))
+            detail[f"{st}_mw"] = t
+            detail[f"{st}_price"] = act[st].to_numpy()
+            detail[f"{st}_eur"] = np.nan_to_num(act[st].to_numpy() * t) * dt
+        detail["rebalance_mw"] = q
+        detail["rebalance_eur"] = q * qp * dt
+        detail["imbalance_mw"] = d
+        detail["imbalance_eur"] = ip * dt
+        detail["afrr_eur"] = (np.nan_to_num(cap_up * r_up + cap_dn * r_dn) + e_up * a_up - e_dn * a_dn) * dt
+        detail["tax"] = -fees.ivpee * (np.maximum(sales if fees.gross else revenue, 0) + np.nan_to_num(afrr)) * dt
+        vol = np.abs(q) + sum(np.abs(detail[f"{st}_mw"]) for st in STAGES)
+        detail["fees"] = -(dis * fees.toll_discharge + ch * fees.toll_charge + vol * fees.market) * dt
+        detail["wear"] = -(ch * bat.deg_c + dis * bat.deg_d) * dt
+        detail["penalty"] = pen
+        detail["charge_mw"] = ch
+        detail["discharge_mw"] = dis
+        detail["soc_end"] = soc[1:]
     out["profit"] = sum(out[k] for k in STAGES + ["rebalance", "imbalance", "afrr_capacity", "afrr_energy", "degradation", "fees",
                                                  "tax", "penalty"])
     out["charge_mwh"] = float(ch.sum() * dt)
@@ -310,6 +332,25 @@ def settle(act: pd.DataFrame, trades: dict, r_up: np.ndarray, r_dn: np.ndarray, 
     out["soc_start"] = float(soc0)
     out["soc_end"] = float(soc[-1])
     return out, soc
+
+
+def orders(bids: pd.DataFrame, act: pd.DataFrame) -> pd.DataFrame:
+    """Orders with their clearing price, accepted MW and whether they were price-taking for feasibility."""
+    b = bids.copy()
+    if "forced" not in b:
+        b["forced"] = False
+    b["forced"] = b["forced"].fillna(False).astype(bool)
+    t = pd.DatetimeIndex(pd.to_datetime(b["delivery_start"], utc=True))
+    p = np.full(len(b), np.nan)
+    for m in b["market"].unique():
+        if m in act:
+            k = (b["market"] == m).to_numpy()
+            p[k] = act[m].reindex(t[k]).to_numpy(float)
+    side, price = b["side"].to_numpy(), b["price"].to_numpy(float)
+    ok = np.where(side == "sell", price <= p, np.where(side == "buy", price >= p, False)) & ~np.isnan(p)
+    b["clearing_price"] = p
+    b["accepted_mw"] = np.where(np.isin(side, ["sell", "buy"]), np.where(ok, b["quantity_mw"], 0.0), np.nan)
+    return b
 
 
 class Simulator:
@@ -418,11 +459,13 @@ class Simulator:
         if band is None:
             band = (np.zeros(n), np.zeros(n))
         q, dev = self._rebalance(idx, act, prev, band, soc_actual, plans) if rebal else (None, None)
+        detail = {}
         res, soc = settle(act, trades, band[0], band[1], soc_actual, self.bat, self.fees.on(day), self.penalty,
                           rebal=q, spread=float(self.rcfg.get("spread_eur_per_mwh", 0.0)), budget=self.budget,
                           mic=self.md.mic.loc[idx].to_numpy(float) if self.rcfg.get("price") == "mic" else None,
                           slippage=float(self.rcfg.get("mic_slippage_eur_per_mwh", 0.0)),
-                          imbalance=self._imbalance(idx), guard=self.guard, guard_lag=self.guard_lag, dev=dev)
+                          imbalance=self._imbalance(idx), guard=self.guard, guard_lag=self.guard_lag, dev=dev,
+                          detail=detail)
         plan_soc = plans[-1][1] if plans else None
         if self.from_cleared:
             plan_soc = cleared_soc(prev + (0.0 if q is None else q) + (0.0 if dev is None else dev), soc_actual, self.bat)
@@ -430,5 +473,6 @@ class Simulator:
         res["day"] = str(day)
         res["markets_held"] = ",".join(m for m in STAGES if act[m].notna().any())
         plan_end = strategy.plan_end if getattr(strategy, "plan_end", None) is not None else self.bat.soc_target
-        bids = pd.concat(bids, ignore_index=True) if bids else pd.DataFrame()
+        bids = orders(pd.concat(bids, ignore_index=True), act) if bids else pd.DataFrame()
+        self.dispatch = pd.DataFrame(detail, index=idx).rename_axis("delivery_start").reset_index().assign(day=str(day))
         return res, bids, res["soc_end"], plan_end

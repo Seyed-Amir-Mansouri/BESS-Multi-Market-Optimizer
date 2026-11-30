@@ -264,3 +264,18 @@ def test_compare_reports_gap_worst_days_months_and_dropped():
     m = monthly({"pf": pf, "sto": st})
     assert m.loc["2026-07", "sto_pct_of_pf"] == pytest.approx(50.0)
     assert list(dropped({"pf": pf, "sto": st})["day"]) == [days[0]]
+
+
+def test_dispatch_and_run_files_match_daily_results(cfg, store):
+    import json
+    from bess.backtest import results_path
+    _write(cfg, store, DAYS)
+    res = run(cfg, store, "pf", DAYS[5], DAYS[7], tag="d1")
+    disp = pd.read_parquet(results_path(cfg, "pf", "dispatch", "d1"))
+    by_day = disp.groupby("day")[["tax", "fees", "wear", "penalty"]].sum()
+    for col, key in (("tax", "tax"), ("fees", "fees"), ("wear", "degradation"), ("penalty", "penalty")):
+        assert np.allclose(by_day[col].to_numpy(), res.set_index("day")[key].to_numpy(), atol=0.005)
+    orders = pd.read_parquet(results_path(cfg, "pf", "bids", "d1"))
+    assert {"clearing_price", "accepted_mw", "forced"} <= set(orders.columns)
+    info = json.loads(results_path(cfg, "pf", "run", "d1").with_suffix(".json").read_text())
+    assert info["settings"]["battery"] and all(len(h) == 64 for h in info["inputs"].values())
