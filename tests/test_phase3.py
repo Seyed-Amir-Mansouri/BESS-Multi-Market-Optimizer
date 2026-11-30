@@ -193,3 +193,27 @@ def test_participation_links_keep_combinations_realistic(cfg):
     assert cfg.on("imbalance")
     with pytest.raises(KeyError):
         cfg.on("afrr_energy")
+
+
+def test_unheld_auction_stays_in_plan_and_clears_nothing(cfg, store):
+    from bess.bids import clear
+    from bess.market_simulator import Context
+    from bess.strategies.hybrid import Hybrid
+    cfg = _small(cfg)
+    _write(cfg, store, DAYS)
+    day = DAYS[10]
+    a, b = day_bounds_utc(day, cfg.tz)
+    store.write(pd.DataFrame({
+        "source": "test", "dataset": "test", "series": "ida1_price_es",
+        "delivery_start": pd.date_range(a, b, freq=QH, inclusive="left"), "resolution_min": 15, "value": np.nan,
+        "unit": "EUR/MWh", "published_at": market_time(cfg, "ida1", "results", day), "pub_source": "rule",
+        "fetched_at": pd.Timestamp("2026-02-01", tz="UTC")}).assign(delivery_end=lambda x: x.delivery_start + QH))
+    md = MarketData(store, cfg, DAYS[0], DAYS[-1])
+    assert md.day(day)["ida1"].isna().all()
+    h = Hybrid(md, cfg)
+    ctx = Context(day=day, gate="da", as_of=market_time(cfg, "da", "gate", day), index=md.index(day), soc0=5.0)
+    inp = h.day_input(ctx, h.forecasts(ctx))
+    assert inp.open["ida1"].any()
+    bids = pd.DataFrame({"market": "ida1", "delivery_start": md.index(day)[:4], "side": "sell", "price": -500.0,
+                         "quantity_mw": 1.0})
+    assert clear(bids, md.day(day)["ida1"], "sell").sum() == 0.0
