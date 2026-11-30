@@ -65,8 +65,25 @@ class Strategy:
             headroom=self.headroom, headroom_sell=self.headroom_sell, cycle_reserve=self.cycle_reserve,
             cycle_activation=self.cycle_activation, soc_margin=self.margin_profile(idx), interim_cost=self.interim_cost,
             interim_exclusive=self.interim_exclusive,
+            imb_cost=self.expected_imbalance(ctx),
             impact={st: k for st in STAGES if st not in (ctx.fixed or {})
                     and (k := self.slopes.get(st, ctx.day, len(idx), self.perfect)) is not None})
+
+    def expected_imbalance(self, ctx: Context) -> np.ndarray | None:
+        """Median short imbalance price per quarter-hour of the days 3 to 31 before delivery, actual price for foresight."""
+        imb = getattr(self.md, "imb", None)
+        if imb is None or "imb_short" not in imb:
+            return None
+        if self.perfect:
+            return imb.loc[ctx.index, "imb_short"].to_numpy(float)
+        a = pd.Timestamp(ctx.index[0]) - pd.Timedelta(days=31)
+        b = pd.Timestamp(ctx.index[0]) - pd.Timedelta(days=2)
+        past = imb.loc[(imb.index >= a) & (imb.index < b), "imb_short"].dropna()
+        if past.empty or past.index.normalize().nunique() < 10:
+            return None
+        slot = self.md.slot.loc[past.index].to_numpy()
+        med = past.groupby(slot).median()
+        return med.reindex(self.md.slot.loc[ctx.index].to_numpy()).to_numpy(float)
 
     def margin_profile(self, idx: pd.DatetimeIndex) -> np.ndarray | None:
         """Planned charge margin from each limit per quarter-hour boundary, by local hour."""

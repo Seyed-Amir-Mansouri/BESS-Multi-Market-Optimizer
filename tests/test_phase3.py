@@ -289,3 +289,19 @@ def test_quantile_scores_report_pinball_and_coverage():
     s = quantile_scores(q).iloc[0]
     assert abs(s["below_q10"] - 0.1) < 0.02 and abs(s["inside_q10_q90"] - 0.8) < 0.03
     assert s["pinball_q50"] == pytest.approx(0.5 * np.abs(a).mean(), rel=1e-6)
+
+
+def test_expected_imbalance_uses_days_three_to_thirty_one_before():
+    from types import SimpleNamespace
+    from bess.market_simulator import Context
+    from bess.strategies.common import Strategy
+    idx = pd.date_range("2026-06-01", "2026-07-15", freq=QH, tz="UTC", inclusive="left")
+    day = pd.Timestamp("2026-07-10", tz="UTC")
+    price = np.where(idx >= day - pd.Timedelta(days=2), 999.0, 50.0 + (idx.hour == 5) * 10.0)
+    md = SimpleNamespace(imb=pd.DataFrame({"imb_short": price}, index=idx),
+                         slot=pd.Series((idx.hour * 4 + idx.minute // 15), index=idx))
+    s = Strategy.__new__(Strategy)
+    s.md, s.perfect = md, False
+    today = idx[(idx >= day) & (idx < day + pd.Timedelta(days=1))]
+    e = s.expected_imbalance(Context(day=day.date(), gate="da", as_of=day, index=today, soc0=0.0))
+    assert np.allclose(e[20:24], 60.0) and np.allclose(e[:20], 50.0)

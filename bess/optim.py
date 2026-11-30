@@ -151,6 +151,7 @@ class DayInput:
     fixed: dict = field(default_factory=dict)
     trade_cap: dict = field(default_factory=dict)
     impact: dict = field(default_factory=dict)
+    imb_cost: np.ndarray | None = None
     band_fixed: tuple | None = None
     ratio_up: np.ndarray | None = None
     end_price: float | None = None
@@ -230,7 +231,8 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
         final_slack = np.full(n + 1, soft_penalty)
     else:
         da = np.abs(_clean(inp.price["da"]))
-        final_slack = shortfall + np.r_[da[:1], da]
+        c = da if inp.imb_cost is None else np.where(np.isnan(inp.imb_cost), da, np.abs(inp.imb_cost))
+        final_slack = shortfall + np.r_[c[:1], c]
 
     prev = None
     prev_val = np.zeros(n)
