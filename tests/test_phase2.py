@@ -228,3 +228,12 @@ def test_operator_fees_add_to_charge_and_discharge_tolls(cfg):
     f = Fees.from_config(cfg)
     assert f.toll_discharge == pytest.approx(0.5 + 0.18285)
     assert f.toll_charge == pytest.approx(0.0407 + 0.18285)
+
+
+def test_final_plan_never_charges_and_discharges_at_negative_prices(cfg):
+    bat = Battery.from_config(cfg)
+    n = 8
+    plan = solve_day(_day_input(n, np.full(n, -200.0), soc0=bat.soc_target), bat, NO_FEES)
+    x = plan.position["ida3"]
+    assert np.allclose(plan.soc, _stage_soc(x, bat.soc_target, eta=bat.eta_c), atol=1e-4)
+    assert x.min() < -1.0

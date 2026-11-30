@@ -234,6 +234,10 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
     prev = None
     prev_val = np.zeros(n)
     rev_terms, rev_const = [], np.zeros(n)
+    neg = np.zeros(n, bool)
+    for st in STAGES:
+        pr = np.asarray(inp.price[st], float)
+        neg |= np.asarray(inp.open[st], bool) & (np.nan_to_num(pr, nan=np.inf) + fees.toll_charge < 0)
     pos, trades, socs, flows = {}, {}, {}, {}
     last = len(STAGES) - 1
     current = next((st for st in STAGES if st not in inp.fixed), None)
@@ -289,6 +293,11 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
         c = lp.var(n, 0.0, P, cost=w * ((bat.deg_c + fees.toll_charge) * dt if final else inp.interim_cost * dt))
         d = lp.var(n, 0.0, P, cost=w * ((bat.deg_d + fees.toll_discharge) * dt if final else inp.interim_cost * dt))
         lp.con([(1.0, d), (-1.0, c), (-1.0, x)], 0.0, 0.0)
+        if final and neg.any():
+            rows = np.flatnonzero(neg)
+            z = lp.var(len(rows), 0.0, 1.0, integer=True)
+            lp.con([(1.0, c[rows]), (-P, z)], -np.inf, 0.0)
+            lp.con([(1.0, d[rows]), (P, z)], -np.inf, P)
         if inp.interim_exclusive and not final:
             flows[st] = (c, d)
             if binaries is None:
