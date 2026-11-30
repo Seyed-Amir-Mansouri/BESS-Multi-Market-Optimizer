@@ -70,11 +70,23 @@ def load_predictions(cfg, bias: bool = False) -> pd.DataFrame:
     return bias_corrected(cfg, out) if bias else out
 
 
-def bias_corrected(cfg, pred: pd.DataFrame) -> pd.DataFrame:
+def bias_corrected(cfg, pred: pd.DataFrame, cols: tuple = ("pred",), ref: pd.DataFrame | None = None) -> pd.DataFrame:
     """Price forecasts at the chosen gates shifted by a share of the mean same-slot error of recent known days."""
+    k = _bias(cfg, pred if ref is None else ref)
+    if k is None or pred.empty:
+        return pred
+    out = pred.assign(day=pred["day"].astype(str)).merge(k, on=["target", "gate", "day", "slot"], how="left")
+    for c in cols:
+        if c in out:
+            out[c] = out[c] + out["bias"].fillna(0.0)
+    return out.drop(columns="bias")
+
+
+def _bias(cfg, pred: pd.DataFrame) -> pd.DataFrame | None:
+    """Shift per target, gate, day and slot from the point forecast errors of earlier days."""
     bc = cfg["forecast"].get("bias_correction") or {}
     if pred.empty or not bc.get("enabled", False):
-        return pred
+        return None
     window, lag, share = int(bc.get("window_days", 14)), int(bc.get("lag_days", 1)), float(bc.get("share", 0.5))
     m = pred["target"].isin(bc.get("targets") or []) & pred["gate"].isin(bc.get("gates") or [])
     q = pred[m & pred["pred"].notna()]
@@ -88,11 +100,7 @@ def bias_corrected(cfg, pred: pd.DataFrame) -> pd.DataFrame:
         k = b.stack().rename("bias").reset_index()
         k.columns = ["day", "slot", "bias"]
         parts.append(k.assign(target=t, gate=g))
-    if not parts:
-        return pred
-    out = pred.assign(day=pred["day"].astype(str)).merge(pd.concat(parts), on=["target", "gate", "day", "slot"], how="left")
-    out["pred"] = out["pred"] + out["bias"].fillna(0.0)
-    return out.drop(columns="bias")
+    return pd.concat(parts) if parts else None
 
 
 def quantiles_path(cfg):
