@@ -41,6 +41,7 @@ class Stochastic(LightGBM):
         self.risk_alpha = float(risk.get("alpha", 0.9))
         self.single = str(sc.get("single_bid", "off"))
         self.single_margin = float(sc.get("single_bid_margin_eur", 5.0))
+        self.robust = bool(sc.get("fill_robust", True))
 
     def scenarios(self, ctx: Context, v: dict) -> tuple[list, np.ndarray]:
         slots = self.md.slot.loc[ctx.index].to_numpy()
@@ -68,7 +69,7 @@ class Stochastic(LightGBM):
                                    shortfall=self.shortfall, curve_stage=cur, light=True,
                                    nonanticipative=self.nonant, deliverable=self.deliverable,
                                    risk_weight=self.risk_weight, risk_alpha=self.risk_alpha,
-                                   single=self.single != "off")
+                                   single=self.single != "off", robust=self.robust)
         except RuntimeError:
             self.fallbacks += 1
             return self.bids(ctx, self.solve(ctx, v))

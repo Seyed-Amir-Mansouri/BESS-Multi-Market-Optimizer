@@ -403,6 +403,28 @@ def _deliverable(lp: LP, inp: DayInput, xs: list, stage: str, bat: Battery, pena
     lp.con([(1.0, up[1:]), (-1.0, b)], -np.inf, bat.soc_max)
 
 
+def _fill_robust(lp: LP, inp: DayInput, trades: list, bat: Battery, penalty: float) -> None:
+    """Charge stays within limits if all offered sales fill and no purchase does, and the other way round."""
+    n, dt = inp.n, inp.dt
+    prev = [st for st in STAGES if st in inp.fixed]
+    conf = np.asarray(inp.fixed[prev[-1]], float) if prev else np.zeros(n)
+    sell_c, buy_c = np.maximum(conf, 0.0), np.maximum(-conf, 0.0)
+    U, V = lp.var(n, 0.0, np.inf), lp.var(n, 0.0, np.inf)
+    for s, b in trades:
+        lp.con([(1.0, U), (-1.0, s)], 0.0, np.inf)
+        lp.con([(1.0, V), (-1.0, b)], 0.0, np.inf)
+    low, high = lp.var(n + 1, -np.inf, np.inf), lp.var(n + 1, -np.inf, np.inf)
+    lp.con([(1.0, low[:1])], inp.soc0, inp.soc0)
+    lp.con([(1.0, high[:1])], inp.soc0, inp.soc0)
+    lp.con([(1.0, low[1:]), (-1.0, low[:-1]), (dt / bat.eta_d, U)], dt * (buy_c * bat.eta_c - sell_c / bat.eta_d),
+           dt * (buy_c * bat.eta_c - sell_c / bat.eta_d))
+    lp.con([(1.0, high[1:]), (-1.0, high[:-1]), (-dt * bat.eta_c, V)], dt * (buy_c * bat.eta_c - sell_c / bat.eta_d),
+           dt * (buy_c * bat.eta_c - sell_c / bat.eta_d))
+    a, c = lp.var(n, 0.0, np.inf, cost=penalty), lp.var(n, 0.0, np.inf, cost=penalty)
+    lp.con([(1.0, low[1:]), (1.0, a)], bat.soc_min, np.inf)
+    lp.con([(1.0, high[1:]), (-1.0, c)], -np.inf, bat.soc_max)
+
+
 def _groups(inps: list, curve: str | None, nonanticipative) -> np.ndarray | None:
     """Group index per scenario for the shared later-auction plan, by mean current-auction price."""
     if nonanticipative is False or nonanticipative is None:
@@ -435,7 +457,8 @@ def _cvar(lp: LP, spans: list, probs: np.ndarray, weight: float, alpha: float) -
 def solve_scenarios(inps: list, probs, bat: Battery, fees: Fees, soft_penalty: float = 1e4, time_limit: float = 30.0,
                     shortfall: float | None = None, curve_stage: str | None = None, light: bool = False,
                     nonanticipative: bool | int | str = False, deliverable: bool = False,
-                    risk_weight: float = 0.0, risk_alpha: float = 0.9, single: bool = False) -> Plan:
+                    risk_weight: float = 0.0, risk_alpha: float = 0.9, single: bool = False,
+                    robust: bool = False) -> Plan:
     """Maximise expected profit over scenarios with a shared band and a price-monotone current-market curve."""
     probs = np.asarray(probs, float) / np.sum(probs)
     n = inps[0].n
@@ -482,6 +505,9 @@ def solve_scenarios(inps: list, probs, bat: Battery, fees: Fees, soft_penalty: f
                        0.0 if single else np.where(eq, 0.0, -np.inf), 0.0)
             if deliverable:
                 _deliverable(lp, inps[0], [b[0][curve] for b in blocks], curve, bat,
+                             shortfall if shortfall is not None else soft_penalty)
+            if robust:
+                _fill_robust(lp, inps[0], [b[1][curve] for b in blocks], bat,
                              shortfall if shortfall is not None else soft_penalty)
         return lp, blocks, r_up, r_dn
 

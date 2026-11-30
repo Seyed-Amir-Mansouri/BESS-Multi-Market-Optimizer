@@ -249,3 +249,15 @@ def test_price_impact_reduces_traded_volume(cfg):
     hit = solve_day(inp, bat, NO_FEES)
     assert np.abs(hit.trade["da"]).sum() < np.abs(free.trade["da"]).sum()
     assert hit.objective < free.objective
+
+
+def test_fill_robust_sales_need_charge_or_confirmed_purchases(cfg):
+    from bess.optim import solve_scenarios
+    bat = Battery.from_config(cfg)
+    n = 24
+    da = np.r_[np.full(12, 10.0), np.full(12, 100.0)]
+    inps = [_day_input(n, da + d, soc0=bat.soc_min) for d in (0.0, 1.0)]
+    free = solve_scenarios(inps, [0.5, 0.5], bat, NO_FEES, curve_stage="da")
+    safe = solve_scenarios(inps, [0.5, 0.5], bat, NO_FEES, curve_stage="da", robust=True)
+    assert free.scen_trade.max() > 1.0
+    assert safe.scen_trade.max() < 1e-6
