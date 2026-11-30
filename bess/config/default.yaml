@@ -66,6 +66,11 @@ scenarios:
   method: quantile
   method_note: "bootstrap adds whole-day errors of similar past days to the point forecast. quantile keeps the ranks of those days' errors and reads today's calibrated quantiles (forecast.conformal) at those ranks."
 
+perfect_foresight:
+  end_curve_points: 41
+  da_from: null
+  note: "Foresight values the charge left at midnight with the next day's actual day-ahead prices on a 1 MWh grid, which matches a two-day solve that commits the first day (B2). da_from fixes the day-ahead position to a strategy's dispatch file for the gap split (B4)."
+
 hybrid:
   perfect: []
   closed: []
