@@ -198,6 +198,10 @@ fees:
     source: "CNMC RAP/DE/004/25 (2026); 0.16853 in 2025 under RAP/DE/004/24"
     note: "REE variable fee paid by generators and retailers per MWh. 2026 value used for every year."
 
+# Aggregate curves
+curves:
+  window_mw: 200.0
+
 # OMIE
 omie:
   base_url: "https://www.omie.es/es/file-download"
@@ -306,6 +310,10 @@ simulator:
   shortfall_penalty_eur_per_mwh: 100.0
   shortfall_price: imbalance
   soft_penalty_eur_per_mwh: 10000.0
+  depth:
+    mode: curves
+    fallback_share: 0.01
+    note: "curves re-clears the battery's DA and IDA orders on OMIE's aggregate curves of the same session (simple Spanish and Iberian orders, within window_mw of the cleared volume) and settles them at the new price; where no curve exists fills are capped at fallback_share of the cleared volume; unlimited keeps price-taking fills at the published price."
   soc_tracking: true
   rebalance:
     lead_min: 60

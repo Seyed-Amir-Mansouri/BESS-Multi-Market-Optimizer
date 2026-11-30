@@ -9,6 +9,7 @@ import pandas as pd
 
 from .battery import Battery, Fees, ivpee_base
 from .bids import COLUMNS, clear
+from .depth import Depth
 from .config import Config
 from .data.pubtime import market_time
 from .data.store import Store
@@ -373,6 +374,7 @@ class Simulator:
         self.guard_lag = int(g.get("lag_qh", 2))
         self.prev = None
         self.from_cleared = str(cfg["simulator"].get("soc_estimate", "plan")) == "cleared"
+        self.depth = Depth(cfg, Store(cfg.data_dir))
 
     def soc_estimate(self, as_of: pd.Timestamp, fallback: float) -> float:
         """Start-of-day charge from the metered charge at the gate plus the rest of the previous day's plan or cleared trades."""
@@ -416,6 +418,7 @@ class Simulator:
         act = self.md.day(day)
         n = len(idx)
         fixed, trades, band = {}, {}, None
+        paid, curves_used = {}, {}
         prev = np.zeros(n)
         bids = []
         plans = []
@@ -451,8 +454,8 @@ class Simulator:
             if gate == "afrr_capacity":
                 band = (clear(b, act["cap_up"], "up"), clear(b, act["cap_dn"], "down"))
                 continue
-            p = act[gate]
-            t = (clear(b, p, "sell") - clear(b, p, "buy")) * coverage(self.cfg, gate, idx)
+            t, paid[gate], curves_used[gate] = self.depth.clear(b, gate, day, act[gate])
+            t = t * coverage(self.cfg, gate, idx)
             trades[gate] = t
             prev = prev + t
             fixed[gate] = prev.copy()
@@ -460,6 +463,9 @@ class Simulator:
             band = (np.zeros(n), np.zeros(n))
         q, dev = self._rebalance(idx, act, prev, band, soc_actual, plans) if rebal else (None, None)
         detail = {}
+        act = act.copy()
+        for st, pp in paid.items():
+            act[st] = pp
         res, soc = settle(act, trades, band[0], band[1], soc_actual, self.bat, self.fees.on(day), self.penalty,
                           rebal=q, spread=float(self.rcfg.get("spread_eur_per_mwh", 0.0)), budget=self.budget,
                           mic=self.md.mic.loc[idx].to_numpy(float) if self.rcfg.get("price") == "mic" else None,
@@ -472,6 +478,7 @@ class Simulator:
         self.prev = (idx, soc, plan_soc)
         res["day"] = str(day)
         res["markets_held"] = ",".join(m for m in STAGES if act[m].notna().any())
+        res["curves_used"] = ",".join(m for m, u in curves_used.items() if u)
         plan_end = strategy.plan_end if getattr(strategy, "plan_end", None) is not None else self.bat.soc_target
         bids = orders(pd.concat(bids, ignore_index=True), act) if bids else pd.DataFrame()
         self.dispatch = pd.DataFrame(detail, index=idx).rename_axis("delivery_start").reset_index().assign(day=str(day))
