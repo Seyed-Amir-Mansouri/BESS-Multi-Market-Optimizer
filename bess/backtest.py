@@ -212,3 +212,17 @@ def dropped(results: dict) -> pd.DataFrame:
 def load_results(cfg: Config, strategy: str, tag: str | None = None) -> pd.DataFrame:
     p = results_path(cfg, strategy, tag=tag)
     return pd.read_parquet(p) if p.exists() else pd.DataFrame()
+
+
+def gap_split(strategy: pd.DataFrame, pf: pd.DataFrame, pf_auctions: pd.DataFrame, pf_da_fixed: pd.DataFrame) -> dict:
+    """Split the gap to foresight into the day-ahead choice, the intraday auctions and continuous trading."""
+    days = None
+    for r in (strategy, pf, pf_auctions, pf_da_fixed):
+        d = set(r.loc[~r["excluded"], "day"].astype(str))
+        days = d if days is None else days & d
+    tot = {k: float(r[r["day"].astype(str).isin(days)]["profit"].sum())
+           for k, r in (("strategy", strategy), ("pf", pf), ("pf_auctions", pf_auctions), ("pf_da_fixed", pf_da_fixed))}
+    cont = tot["pf"] - tot["pf_auctions"]
+    da = tot["pf"] - tot["pf_da_fixed"]
+    gap = tot["pf"] - tot["strategy"]
+    return {**tot, "days": len(days), "gap": gap, "day_ahead": da, "continuous": cont, "intraday_auctions": gap - da - cont}

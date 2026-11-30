@@ -324,3 +324,10 @@ def test_continuous_fill_needs_trades_two_euros_beyond_limit_and_one_percent_cap
     assert (o["quantity_mw"] <= 0.01 * 300.0 / 0.25 + 1e-9).all()
     sold = o[(o["side"] == "sell") & (o["quantity_mw"] > 0)]
     assert len(sold) and np.allclose(cash[mw > 0], (mw * 0.25 * o.set_index("delivery_start").reindex(idx)["price"].fillna(0).to_numpy())[mw > 0])
+
+
+def test_gap_split_adds_up():
+    from bess.backtest import gap_split
+    f = lambda p: pd.DataFrame({"day": ["2026-08-01", "2026-08-02"], "excluded": False, "profit": p})
+    r = gap_split(f([40.0, 40.0]), f([100.0, 100.0]), f([90.0, 90.0]), f([70.0, 70.0]))
+    assert r["gap"] == 120.0 and r["day_ahead"] == 60.0 and r["continuous"] == 20.0 and r["intraday_auctions"] == 40.0

@@ -120,6 +120,16 @@ def cmd_curves(cfg, args):
     return 0
 
 
+def cmd_gap(cfg, args):
+    from .backtest import gap_split, load_results
+    t = args.tag
+    r = gap_split(load_results(cfg, args.strategy, t), load_results(cfg, "pf", t),
+                  load_results(cfg, "pf", f"{t}_auctions"), load_results(cfg, "pf", f"{t}_dafix"))
+    for k, v in r.items():
+        print(f"{k:18s} {v:>14,.0f}")
+    return 0
+
+
 def cmd_fill(cfg, args):
     from .data.fill import run_fill
     out = run_fill(_store(cfg), cfg)
@@ -320,6 +330,11 @@ def build_parser() -> argparse.ArgumentParser:
     cu.add_argument("--start"); cu.add_argument("--end")
     cu.add_argument("--force", action="store_true")
     cu.set_defaults(fn=cmd_curves)
+
+    gp = sub.add_parser("gap", help="split the gap to foresight using runs tagged T, T_auctions and T_dafix")
+    gp.add_argument("--tag", required=True)
+    gp.add_argument("--strategy", default="sto")
+    gp.set_defaults(fn=cmd_gap)
 
     sub.add_parser("fill", help="fill gaps and list unavailable market days").set_defaults(fn=cmd_fill)
 
