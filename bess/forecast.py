@@ -233,7 +233,9 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
         path = quantiles_path(cfg) if quantiles else predictions_path(cfg)
         old = pd.read_parquet(path) if path.exists() else pd.DataFrame()
         if not old.empty:
-            old = old[~old["target"].isin(out["target"].unique())]
+            k = ["target", "gate", "day"]
+            hit = old[k].astype(str).merge(out[k].astype(str).drop_duplicates(), how="left", indicator=True)["_merge"] == "both"
+            old = old[~hit.to_numpy()]
         pd.concat([old, out], ignore_index=True).to_parquet(path, index=False)
     return out
 
