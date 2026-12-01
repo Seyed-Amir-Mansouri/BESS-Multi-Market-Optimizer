@@ -323,7 +323,7 @@ def test_continuous_fill_needs_trades_two_euros_beyond_limit_and_one_percent_cap
     o = pd.DataFrame(orders)
     assert (o["quantity_mw"] <= 0.01 * 300.0 / 0.25 + 1e-9).all()
     sold = o[(o["side"] == "sell") & (o["quantity_mw"] > 0)]
-    assert len(sold) and np.allclose(cash[mw > 0], (mw * 0.25 * o.set_index("delivery_start").reindex(idx)["price"].fillna(0).to_numpy())[mw > 0])
+    assert len(sold) and np.allclose(cash[mw > 0], (mw * 0.25 * o[o["quantity_mw"] > 0].set_index("delivery_start").reindex(idx)["price"].fillna(0).to_numpy())[mw > 0])
 
 
 def test_gap_split_adds_up():
