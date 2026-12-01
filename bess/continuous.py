@@ -181,7 +181,7 @@ class ContinuousTrader:
                 a, z = idx[c[0]], idx[c[-1]] + QH
                 tr = later[(later["start"] == a) & (later["end"] == z)]
                 side = "sell" if ref[k] > sell_lim else "buy" if ref[k] < buy_lim else None
-                if side is None or tr.empty:
+                if side is None:
                     continue
                 lim = sell_lim if side == "sell" else buy_lim
                 hit = tr[tr["price"] >= lim + self.slip] if side == "sell" else tr[tr["price"] <= lim - self.slip]
