@@ -269,3 +269,16 @@ def test_continuous_limits_respect_the_value_kept_past_midnight():
     below, above = ContinuousTrader._marginal(curve, 20.0)
     assert below == pytest.approx(150.0) and above == pytest.approx(50.0)
     assert ContinuousTrader._marginal(None, 20.0) == (0.0, np.inf)
+
+
+def test_continuous_reference_uses_only_auctions_published_before_the_session():
+    from types import SimpleNamespace
+    from bess.continuous import ContinuousTrader
+    idx = pd.date_range("2026-08-10", periods=4, freq="15min", tz="UTC")
+    vals = pd.DataFrame({"da": 50.0, "ida1": 60.0, "ida2": 70.0, "ida3": 90.0}, index=idx)
+    t0 = pd.Timestamp("2026-08-09 12:00", tz="UTC")
+    pubs = pd.DataFrame({"da": t0, "ida1": t0, "ida2": t0, "ida3": t0 + pd.Timedelta(hours=20)}, index=idx)
+    tr = ContinuousTrader.__new__(ContinuousTrader)
+    tr.md = SimpleNamespace(values=vals, pubs=pubs)
+    assert (tr._auction(idx, t0 + pd.Timedelta(hours=1)) == 70.0).all()
+    assert (tr._auction(idx) == 90.0).all()

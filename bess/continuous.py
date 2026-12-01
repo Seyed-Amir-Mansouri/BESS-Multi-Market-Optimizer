@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import io
 import zipfile
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -60,6 +60,10 @@ class ContinuousTrader:
         self.slip = float(c.get("slippage_eur_per_mwh", 2.0))
         self.share = float(c.get("volume_share", 0.01))
         self.qh_from = pd.Timestamp(str(c.get("quarter_hour_contracts_from", "2026-09-23")))
+        self.reference = str(c.get("reference", "trades"))
+        self.spread_days = int(c.get("spread_days", 14))
+        self.md = None
+        self._spreads: dict = {}
         self.cfg, self.bat, self.fees = cfg, bat, fees
         self.tape = Tape(cfg, store) if self.on else None
 
@@ -79,6 +83,42 @@ class ContinuousTrader:
         for i, y in enumerate(net):
             s[i + 1] = s[i] - (y * dt / b.eta_d if y > 0 else y * dt * b.eta_c)
         return s
+
+    def _auction(self, idx: pd.DatetimeIndex, as_of: pd.Timestamp | None = None) -> np.ndarray:
+        """Latest auction price per quarter-hour among the results published before as_of."""
+        v, pub = self.md.values.loc[idx], self.md.pubs.loc[idx]
+        p = np.full(len(idx), np.nan)
+        for st in ("da", "ida1", "ida2", "ida3"):
+            q = v[st].to_numpy(float)
+            if as_of is not None:
+                q = np.where((pub[st] < as_of).to_numpy(), q, np.nan)
+            p = np.where(np.isnan(q), p, q)
+        return p
+
+    def spread(self, day: date) -> np.ndarray:
+        """Median continuous minus auction price per local hour over days 2 to spread_days + 1 before delivery."""
+        if day in self._spreads:
+            return self._spreads[day]
+        rows = []
+        for i in range(2, self.spread_days + 2):
+            d = day - timedelta(days=i)
+            idx = self.md.index(d)
+            if not len(idx):
+                continue
+            w = self.tape.window(idx[0] - self.horizon, idx[-1] + QH)
+            w = w[(w["start"] >= idx[0]) & (w["start"] <= idx[-1]) & (w["t"] >= w["start"] - self.horizon)]
+            if w.empty:
+                continue
+            vw = (w["price"] * w["mwh"]).groupby(w["start"]).sum() / w["mwh"].groupby(w["start"]).sum()
+            a = pd.Series(self._auction(idx), index=idx).reindex(vw.index)
+            s = (vw - a).dropna()
+            rows.append(pd.Series(s.to_numpy(), index=s.index.tz_convert(self.cfg.tz).hour))
+        out = np.zeros(24)
+        if rows:
+            m = pd.concat(rows).groupby(level=0).median()
+            out[m.index.to_numpy(int)] = m.to_numpy()
+        self._spreads[day] = out
+        return out
 
     @staticmethod
     def _marginal(curve: tuple | None, soc: float) -> tuple[float, float]:
@@ -103,6 +143,9 @@ class ContinuousTrader:
         cost_s = b.deg_d + f.toll_discharge + f.market
         cost_b = b.deg_c + f.toll_charge + f.market
         contracts = self._contracts(day, idx)
+        fc = auc = None
+        if self.reference == "forecast" and not perfect and self.md is not None:
+            fc, auc = self.spread(day), self._auction(idx, pd.Timestamp(start))
         t = pd.Timestamp(start)
         while t <= end:
             live = [c for c in contracts if t + self.close <= idx[c[0]] < t + self.horizon]
@@ -122,6 +165,8 @@ class ContinuousTrader:
                     w = seen[(seen["start"] == a) & (seen["end"] == z)]
                 if len(w):
                     ref[k] = float((w["price"] * w["mwh"]).sum() / w["mwh"].sum())
+                elif fc is not None and np.isfinite(auc[c]).all():
+                    ref[k] = float(auc[c].mean() + fc[idx[c[0]].tz_convert(self.cfg.tz).hour])
             if len(ref) < 2:
                 t = nxt
                 continue

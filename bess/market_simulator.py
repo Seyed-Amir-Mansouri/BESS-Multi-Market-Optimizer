@@ -386,6 +386,7 @@ class Simulator:
         self.from_cleared = str(cfg["simulator"].get("soc_estimate", "plan")) == "cleared"
         self.depth = Depth(cfg, Store(cfg.data_dir))
         self.trader = ContinuousTrader(cfg, Store(cfg.data_dir), self.bat, self.fees)
+        self.trader.md = self.md
 
     def soc_estimate(self, as_of: pd.Timestamp, fallback: float) -> float:
         """Start-of-day charge from the metered charge at the gate plus the rest of the previous day's plan or cleared trades."""
