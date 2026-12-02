@@ -10,11 +10,24 @@ from .market_simulator import MarketData
 
 
 def known(md: MarketData, col: str, day, as_of: pd.Timestamp) -> np.ndarray:
-    """Actual values of the day that were published by `as_of`."""
+    """Actual values of the day that were published by `as_of`; da_next reads the next day's day-ahead price by slot."""
+    if col == "da_next":
+        return known_next(md, day, as_of)
     idx = md.index(day)
     v = md.values.loc[idx, col].to_numpy(dtype=float)
     p = md.pubs.loc[idx, col]
-    return np.where((p <= as_of).to_numpy(), v, np.nan)
+    return np.where((p < as_of).to_numpy(), v, np.nan)
+
+
+def known_next(md: MarketData, day, as_of: pd.Timestamp) -> np.ndarray:
+    """Next day's day-ahead prices published by `as_of`, on the slots of the day."""
+    slots = md.slot.loc[md.index(day)].to_numpy()
+    nxt = md.index(day + timedelta(days=1))
+    if not len(nxt):
+        return np.full(len(slots), np.nan)
+    v = md.values.loc[nxt, "da"].where((md.pubs.loc[nxt, "da"] < as_of).to_numpy())
+    by = v.groupby(md.slot.loc[nxt].to_numpy()).mean()
+    return by.reindex(slots).to_numpy(dtype=float)
 
 
 def profile(md: MarketData, col: str, day, as_of: pd.Timestamp, n_days: int = 1, lookback: int = 21) -> np.ndarray:
@@ -50,7 +63,8 @@ def latest(md: MarketData, col: str, day, as_of: pd.Timestamp, n_days: int = 1) 
 def naive(md: MarketData, day, as_of: pd.Timestamp, activation_days: int = 7) -> dict:
     """Point forecasts for every input of the daily model."""
     da = latest(md, "da", day, as_of)
-    out = {"da": da, "ida1": da.copy(), "ida2": da.copy(), "ida3": da.copy()}
+    nxt = known_next(md, day, as_of)
+    out = {"da": da, "ida1": da.copy(), "ida2": da.copy(), "ida3": da.copy(), "da_next": np.where(np.isnan(nxt), da, nxt)}
     for c in ("cap_up", "cap_dn", "ratio_up"):
         out[c] = latest(md, c, day, as_of)
     for c in ("share_up", "share_dn", "e_up", "e_dn"):
@@ -70,11 +84,23 @@ def load_predictions(cfg, bias: bool = False) -> pd.DataFrame:
     return bias_corrected(cfg, out) if bias else out
 
 
-def bias_corrected(cfg, pred: pd.DataFrame) -> pd.DataFrame:
+def bias_corrected(cfg, pred: pd.DataFrame, cols: tuple = ("pred",), ref: pd.DataFrame | None = None) -> pd.DataFrame:
     """Price forecasts at the chosen gates shifted by a share of the mean same-slot error of recent known days."""
+    k = _bias(cfg, pred if ref is None else ref)
+    if k is None or pred.empty:
+        return pred
+    out = pred.assign(day=pred["day"].astype(str)).merge(k, on=["target", "gate", "day", "slot"], how="left")
+    for c in cols:
+        if c in out:
+            out[c] = out[c] + out["bias"].fillna(0.0)
+    return out.drop(columns="bias")
+
+
+def _bias(cfg, pred: pd.DataFrame) -> pd.DataFrame | None:
+    """Shift per target, gate, day and slot from the point forecast errors of earlier days."""
     bc = cfg["forecast"].get("bias_correction") or {}
     if pred.empty or not bc.get("enabled", False):
-        return pred
+        return None
     window, lag, share = int(bc.get("window_days", 14)), int(bc.get("lag_days", 1)), float(bc.get("share", 0.5))
     m = pred["target"].isin(bc.get("targets") or []) & pred["gate"].isin(bc.get("gates") or [])
     q = pred[m & pred["pred"].notna()]
@@ -88,11 +114,7 @@ def bias_corrected(cfg, pred: pd.DataFrame) -> pd.DataFrame:
         k = b.stack().rename("bias").reset_index()
         k.columns = ["day", "slot", "bias"]
         parts.append(k.assign(target=t, gate=g))
-    if not parts:
-        return pred
-    out = pred.assign(day=pred["day"].astype(str)).merge(pd.concat(parts), on=["target", "gate", "day", "slot"], how="left")
-    out["pred"] = out["pred"] + out["bias"].fillna(0.0)
-    return out.drop(columns="bias")
+    return pd.concat(parts) if parts else None
 
 
 def quantiles_path(cfg):
@@ -138,7 +160,7 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
 
     from lightgbm import LGBMRegressor
 
-    from .features import NS, PRICES, Panel
+    from .features import NEXT, NS, PRICES, Panel
     from .market_simulator import GATES
 
     fc = cfg["forecast"]
@@ -155,7 +177,7 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
     params = dict(fc["lgbm"])
     targets = targets or list(fc["gates"])
     if quantiles:
-        targets = [t for t in targets if t in PRICES]
+        targets = [t for t in targets if t in PRICES or t == NEXT]
     surprise = bool(fc.get("da_surprise"))
     gap = bool(fc.get("ida_gap_at_da"))
     da_pred = _da_predictions(cfg, panel) if surprise or gap else None
@@ -169,10 +191,12 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
             full["da_surprise"] = full["da_d0"].to_numpy() - da_pred
         X = full.loc[:, full.notna().any()]
         for target in pairs:
-            y = panel.val[target].ravel()
+            y = panel.target(target)
             nv = panel.naive(target, full)
             base = base_tr = None
-            if target in PRICES[1:] and gate != "da":
+            if target == NEXT:
+                base = base_tr = nv
+            elif target in PRICES[1:] and gate != "da":
                 base = base_tr = full["da_d0"].to_numpy()
             elif gap and not quantiles and target in PRICES[1:]:
                 base, base_tr = da_pred, panel.val["da"].ravel()
@@ -182,7 +206,7 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
                 te = (day_col >= f0) & (day_col < f1)
                 if not te.any():
                     continue
-                tr = (day_col < f0 - embargo) & ~np.isnan(yt)
+                tr = (day_col < f0 - embargo - timedelta(days=int(target == NEXT))) & ~np.isnan(yt)
                 if window is not None:
                     tr &= day_col >= f0 - embargo - window
                 pred = np.full(te.sum(), np.nan)
@@ -206,8 +230,37 @@ def walk_forward(cfg, store, start=None, end=None, targets=None, log=None, save=
                 log(f"{target} @ {gate} done")
     out = pd.concat(rows, ignore_index=True)
     if save:
-        out.to_parquet(quantiles_path(cfg) if quantiles else predictions_path(cfg), index=False)
+        path = quantiles_path(cfg) if quantiles else predictions_path(cfg)
+        old = pd.read_parquet(path) if path.exists() else pd.DataFrame()
+        if not old.empty:
+            k = ["target", "gate", "day"]
+            hit = old[k].astype(str).merge(out[k].astype(str).drop_duplicates(), how="left", indicator=True)["_merge"] == "both"
+            old = old[~hit.to_numpy()]
+        pd.concat([old, out], ignore_index=True).to_parquet(path, index=False)
     return out
+
+
+def quantile_scores(q: pd.DataFrame) -> pd.DataFrame:
+    """Pinball loss per level, share of actuals below each level, and the q10 to q90 width and coverage."""
+    cols = sorted((c for c in q.columns if c.startswith("q") and c[1:].isdigit()), key=lambda c: int(c[1:]))
+    rows = []
+    for (t, g), x in q.dropna(subset=["actual"]).groupby(["target", "gate"]):
+        r = {"target": t, "gate": g}
+        for c in cols:
+            lv = int(c[1:]) / 100.0
+            ok = x[c].notna()
+            e = x.loc[ok, "actual"] - x.loc[ok, c]
+            r[f"pinball_{c}"] = float(np.mean(np.maximum(lv * e, (lv - 1) * e))) if ok.any() else np.nan
+            r[f"below_{c}"] = float((e < 0).mean()) if ok.any() else np.nan
+        if {"q10", "q90"} <= set(cols):
+            ok = x["q10"].notna() & x["q90"].notna()
+            a, lo, hi = x.loc[ok, "actual"], x.loc[ok, "q10"], x.loc[ok, "q90"]
+            r["width_q10_q90"] = float((hi - lo).mean())
+            r["inside_q10_q90"] = float(((a >= lo) & (a <= hi)).mean())
+            r["below_q10"] = float((a < lo).mean())
+            r["above_q90"] = float((a > hi).mean())
+        rows.append(r)
+    return pd.DataFrame(rows)
 
 
 def train_once(cfg, store, start, end, log=None) -> tuple:

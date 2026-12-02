@@ -22,8 +22,6 @@ data:
 
 backtest:
   start: "2024-06-14"
-  skip_unpublished_auctions: true
-  skip_note: "An auction with no published result for the day is treated as not held by every strategy, as perfect foresight already does. Spain has no IDA1 result on about 7% of days in OMIE, ESIOS and ENTSO-E."
   exclude:
     - {from: "2025-04-28", to: "2025-05-04", note: "Iberian blackout week"}
   sets:
@@ -57,8 +55,8 @@ scenarios:
   season_days: 45
   recency_days: 180
   samples: 1000
-  count: 30
-  count_by_gate: {da: 30, ida1: 30, ida2: 30, ida3: 30}
+  count: 32
+  count_by_gate: {da: 32, ida1: 32, ida2: 32, ida3: 32}
   count_note: "Scenarios per gate. Bid curves are merged down to the step limits of the markets (markets.*.max_steps). 30 at every gate beat 25/10 by 8.7% on quick and 7.8% on eval."
   seed: 0
   targets: [da, ida1, ida2, ida3]
@@ -67,6 +65,11 @@ scenarios:
   z_max: 8.0
   method: quantile
   method_note: "bootstrap adds whole-day errors of similar past days to the point forecast. quantile keeps the ranks of those days' errors and reads today's calibrated quantiles (forecast.conformal) at those ranks."
+
+perfect_foresight:
+  end_curve_points: 41
+  da_from: null
+  note: "Foresight values the charge left at midnight with the next day's actual day-ahead prices on a 1 MWh grid, which matches a two-day solve that commits the first day (B2). da_from fixes the day-ahead position to a strategy's dispatch file for the gap split (B4)."
 
 hybrid:
   perfect: []
@@ -78,8 +81,12 @@ stochastic:
   nonanticipative: true
   deliverable: false
   gates: null
-  risk: {weight: 0.5, alpha: 0.9}
-  single_bid: take
+  risk: {weight: 0.1, alpha: 0.9}
+  risk_note: "Objective = mean profit over the 32 paths + weight x mean of the worst (1 - alpha) share of paths (CVaR). To be frozen before the holdout test."
+  fill_robust: true
+  fill_robust_note: "The charge stays within limits for any mix of filled and unfilled orders of the auction being bid: lowest charge with all sales and no purchases filled, highest with the opposite. Sales are therefore covered by current charge plus confirmed purchases."
+  single_bid: "off"
+  single_bid_note: "off sends a stepped curve whose limits come from the optimal trade under each of the 32 price paths, the break-even sweep; only the volume needed to keep the confirmed schedule feasible is price-taking and flagged. take and limit send one quantity per quarter-hour."
   single_bid_margin_eur: 5.0
 
 battery:
@@ -173,7 +180,8 @@ fees:
   ivpee_rate:
     value: 0.07
     schedule: {"2024-01-01": 0.035, "2024-04-01": 0.0525, "2024-07-01": 0.07}
-    applies_to: net_energy_revenue_per_qh_and_afrr_income
+    base: gross_sales
+    base_note: "gross_sales taxes every sale leg (DA, IDA, continuous, imbalance and aFRR income) without subtracting charging cost, as Law 15/2012 defines the base as income from electricity fed into the grid; net_per_qh taxes positive net energy revenue per quarter-hour. To be confirmed with a tax adviser." 
     verified: partial
     note: "Ley 15/2012, 7%. RDL 8/2023: base reduced 50% in 2024 Q1 and 25% in 2024 Q2. DGT V1602-13: secondary reserve payments taxable, deviations reduce the base. No ruling found for storage."
   access_toll_charging_eur_per_mwh:
@@ -183,9 +191,25 @@ fees:
     note: "Circular CNMC 3/2020 under revision (2026-2031) to remove double charging of storage. Set from the applicable tariff once confirmed."
   market_operator_fee_eur_per_mwh:
     value: 0.0
-    applies_to: both
+    applies_to: traded
     verified: no
-    note: "OMIE / REE participation fees - to be filled in from the current OMIE fee schedule."
+    note: "Per-MWh fee on every traded MWh in any market. No such OMIE charge exists for sellers; kept at 0."
+  omie_fee_eur_per_mwh:
+    value: 0.0407
+    applies_to: charge
+    verified: docs
+    source: "Orden TED/1524/2025 (BOE 27 Dec 2025), 2026 prices"
+    note: "Buyers pay 0.04070 EUR per MWh of the final schedule. Generators above 1 MW pay a fixed 14.36 EUR/MW of available power per month instead, not modelled. 2026 value used for every year."
+  system_operator_fee_eur_per_mwh:
+    value: 0.18285
+    applies_to: both
+    verified: docs
+    source: "CNMC RAP/DE/004/25 (2026); 0.16853 in 2025 under RAP/DE/004/24"
+    note: "REE variable fee paid by generators and retailers per MWh. 2026 value used for every year."
+
+# Aggregate curves
+curves:
+  window_mw: 200.0
 
 # OMIE
 omie:
@@ -295,6 +319,24 @@ simulator:
   shortfall_penalty_eur_per_mwh: 100.0
   shortfall_price: imbalance
   soft_penalty_eur_per_mwh: 10000.0
+  continuous_trading:
+    enabled: true
+    step_min: 30
+    horizon_h: 4
+    close_h: 1
+    lookback_h: 1
+    slippage_eur_per_mwh: 2.0
+    volume_share: 0.01
+    quarter_hour_contracts_from: "2026-09-23"
+    reference: forecast
+    spread_days: 14
+    reference_note: "trades takes each contract's reference from the trades of the hour before. forecast adds, for contracts without such trades, the latest auction price plus the median continuous minus auction spread of that hour over days 2 to 15 before delivery (E4)."
+    contracts_note: "Contract length follows the tape: quarter-hour contracts when most trades of the previous 12 h are quarter-hours (all of August 2026 already is), otherwise hours until quarter_hour_contracts_from."
+    note: "Every 30 min after the IDA2 and IDA3 results, limit orders on contracts delivering 1 to 4 h ahead. Reference price = trades of the hour before, or where none, the latest auction plus the recent continuous spread. Limits break even against the median reference, net of efficiency, tax, wear and fees. A fill needs later trades at least 2 EUR beyond the limit, capped at 1% of their volume, paid at the limit. Sales only from charge the schedule does not need. Assumes live access to trades through a market member. Foresight uses the average price of the contract's later trades as its reference."
+  depth:
+    mode: curves
+    fallback_share: 0.01
+    note: "curves re-clears the battery's DA and IDA orders on OMIE's aggregate curves of the same session (simple Spanish and Iberian orders, within window_mw of the cleared volume) and settles them at the new price; where no curve exists fills are capped at fallback_share of the cleared volume; unlimited keeps price-taking fills at the published price."
   soc_tracking: true
   rebalance:
     lead_min: 60
@@ -319,6 +361,8 @@ simulator:
     note: "at the start of each quarter-hour the battery deviates from its schedule when the forecast gain of being long or short over the latest auction price exceeds the threshold; the forecast uses the previous quarter's aFRR activation and imbalance prices from price_lag_qh quarters back"
   end_of_day: curve
   end_curve_points: 5
+  next_day_prices: today
+  next_day_prices_note: "Prices the midnight value curve is built on. today uses the day's own day-ahead prices or forecast. forecast uses the next day's day-ahead forecast (target da_next, sampled with the day's paths) and the published next-day prices once they are out before a gate."
   end_of_day_note: "target forces the target charge at every midnight. curve values the charge left at midnight by a one-day plan on day-ahead prices (perfect foresight uses the next day's actual prices) and falls back to the target when that solve has no feasible plan. curve with soc_estimate cleared beat target with plan by 3.7% on quick and 4.0% on eval."
   soc_estimate: cleared
   soc_estimate_note: "Start-of-day charge used by the gates before the day: plan adds the rest of the previous day's last plan to the metered charge; cleared adds the charge change of the positions already cleared."
@@ -352,6 +396,8 @@ fill:
 
 # Forecasting
 forecast:
+  quantile_levels: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+  quantile_note: "Nine quantile models per target and gate. 1-10% feed CVaR, 25-75% limit prices and fill chances, 90-99% spikes."
   retrain_months: 2
   min_train_days: 45
   embargo_days: 1
@@ -370,12 +416,14 @@ forecast:
     min_half_width: 1.0
     hour_blocks: 1
     adapt_rate: 0.05
+    native: true
     levels:
       da: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
-      ida1: [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
-      ida2: [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
-      ida3: [0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95]
-    note: "Quantiles rebuilt from forecast errors scaled by the q10 to q90 width, using the days from window_days to lag_days before delivery. adapt_rate nudges each level every day by how far the last known days missed it. levels sets the quantiles kept for each market."
+      ida1: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+      ida2: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+      ida3: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+      da_next: [0.01, 0.05, 0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99]
+    note: "Each level is the quantile model's own forecast plus a conformal offset from the scaled errors of the days from window_days to lag_days before delivery, recomputed every day. adapt_rate nudges each level by how far the last known days missed it. native false rebuilds all levels from the q10 to q90 width instead."
   lgbm:
     n_estimators: 250
     learning_rate: 0.06
@@ -401,6 +449,7 @@ forecast:
     share_dn: [da, ida1, afrr_capacity, ida2, ida3]
     e_up: [da, ida1, afrr_capacity, ida2, ida3]
     e_dn: [da, ida1, afrr_capacity, ida2, ida3]
+    da_next: [da, ida1, afrr_capacity, ida2, ida3]
   bounds:
     cap_up: [0.0, null]
     cap_dn: [0.0, null]

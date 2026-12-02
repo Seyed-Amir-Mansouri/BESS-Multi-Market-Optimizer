@@ -51,16 +51,20 @@ class Fees:
     market: float
     ivpee: float
     ivpee_schedule: tuple = ()
+    gross: bool = True
 
     @classmethod
     def from_config(cls, cfg: Config) -> "Fees":
         f = cfg["fees"]
         sched = (f["ivpee_rate"].get("schedule") or {}).items()
-        return cls(toll_discharge=float(f["generation_toll_eur_per_mwh"]["value"]),
-                   toll_charge=float(f["access_toll_charging_eur_per_mwh"]["value"]),
+        omie = float((f.get("omie_fee_eur_per_mwh") or {}).get("value", 0.0))
+        ree = float((f.get("system_operator_fee_eur_per_mwh") or {}).get("value", 0.0))
+        return cls(toll_discharge=float(f["generation_toll_eur_per_mwh"]["value"]) + ree,
+                   toll_charge=float(f["access_toll_charging_eur_per_mwh"]["value"]) + omie + ree,
                    market=float(f["market_operator_fee_eur_per_mwh"]["value"]),
                    ivpee=float(f["ivpee_rate"]["value"]),
-                   ivpee_schedule=tuple(sorted((date.fromisoformat(str(d)), float(r)) for d, r in sched)))
+                   ivpee_schedule=tuple(sorted((date.fromisoformat(str(d)), float(r)) for d, r in sched)),
+                   gross=str(f["ivpee_rate"].get("base", "gross_sales")) == "gross_sales")
 
     def on(self, day: date) -> "Fees":
         """Fees with the IVPEE rate in force on the day."""

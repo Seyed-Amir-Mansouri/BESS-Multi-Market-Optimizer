@@ -7,8 +7,10 @@ import numpy as np
 import pandas as pd
 
 from ..battery import Battery, Fees
-from ..bids import COLUMNS, band_offers, curve, price_taking
+from ..bids import COLUMNS, band_offers, curve, forced_volume, price_taking, with_forced
 from ..config import Config
+from ..data.store import Store
+from ..depth import Slopes
 from ..market_simulator import Context, coverage, hour_groups
 from ..optim import LP, STAGES, DayInput, Plan, next_day_value, solve_day
 
@@ -19,6 +21,7 @@ class Strategy:
 
     def __init__(self, md, cfg: Config):
         self.md, self.cfg = md, cfg
+        self.slopes = Slopes(cfg, Store(cfg.data_dir))
         self.bat, self.fees = Battery.from_config(cfg), Fees.from_config(cfg)
         sim = cfg["simulator"]
         self.soft = float(sim["soft_penalty_eur_per_mwh"])
@@ -27,6 +30,7 @@ class Strategy:
         LP.deterministic = bool(sim.get("solver_deterministic", False))
         self.plan_end = None
         self.plan_soc = None
+        self.mid_curve = None
         self.afrr = cfg.on("afrr")
         rb = (sim.get("rebalance") or {}) if self.afrr else {}
         on = cfg.on("continuous") and not self.perfect
@@ -38,13 +42,6 @@ class Strategy:
         self.soc_margin = None if m is None else np.resize(np.asarray(m, float), 24)
         self.interim_cost = float(sim.get("interim_cycle_cost_eur_per_mwh", 0.0))
         self.interim_exclusive = bool(sim.get("interim_exclusive", False))
-        self.skip_unheld = bool(cfg["backtest"].get("skip_unpublished_auctions", True))
-
-    def held(self, st: str, idx) -> bool:
-        """Whether the auction of this stage has a published result for the day."""
-        if not self.skip_unheld or st not in self.md.values.columns:
-            return True
-        return bool(self.md.values.loc[idx, st].notna().any())
 
     def decide(self, ctx: Context) -> pd.DataFrame:
         raise NotImplementedError
@@ -60,7 +57,7 @@ class Strategy:
         split = date.fromisoformat(self.cfg["regimes"]["afrr_split"]["date"])
         return DayInput(
             n=len(idx), price={st: v[st] for st in STAGES},
-            open={st: coverage(self.cfg, st, idx) & self.cfg.on(st) & self.held(st, idx) for st in STAGES},
+            open={st: coverage(self.cfg, st, idx) & self.cfg.on(st) for st in STAGES},
             groups=hour_groups(self.cfg, ctx.day, idx),
             cap_up=v["cap_up"], cap_dn=v["cap_dn"], share_up=v["share_up"], share_dn=v["share_dn"],
             e_up=v["e_up"], e_dn=v["e_dn"], soc0=ctx.soc0, fixed=ctx.fixed, band_fixed=ctx.band,
@@ -68,7 +65,26 @@ class Strategy:
             end_curve=self.end_curve(ctx, v),
             headroom=self.headroom, headroom_sell=self.headroom_sell, cycle_reserve=self.cycle_reserve,
             cycle_activation=self.cycle_activation, soc_margin=self.margin_profile(idx), interim_cost=self.interim_cost,
-            interim_exclusive=self.interim_exclusive)
+            interim_exclusive=self.interim_exclusive,
+            imb_cost=self.expected_imbalance(ctx),
+            impact={st: k for st in STAGES if st not in (ctx.fixed or {})
+                    and (k := self.slopes.get(st, ctx.day, len(idx), self.perfect, ctx.as_of)) is not None})
+
+    def expected_imbalance(self, ctx: Context) -> np.ndarray | None:
+        """Median short imbalance price per quarter-hour of the days 3 to 31 before delivery, actual price for foresight."""
+        imb = getattr(self.md, "imb", None)
+        if imb is None or "imb_short" not in imb:
+            return None
+        if self.perfect:
+            return imb.loc[ctx.index, "imb_short"].to_numpy(float)
+        a = pd.Timestamp(ctx.index[0]) - pd.Timedelta(days=31)
+        b = pd.Timestamp(ctx.index[0]) - pd.Timedelta(days=2)
+        past = imb.loc[(imb.index >= a) & (imb.index < b), "imb_short"].dropna()
+        if past.empty or past.index.normalize().nunique() < 10:
+            return None
+        slot = self.md.slot.loc[past.index].to_numpy()
+        med = past.groupby(slot).median()
+        return med.reindex(self.md.slot.loc[ctx.index].to_numpy()).to_numpy(float)
 
     def margin_profile(self, idx: pd.DatetimeIndex) -> np.ndarray | None:
         """Planned charge margin from each limit per quarter-hour boundary, by local hour."""
@@ -85,20 +101,23 @@ class Strategy:
         return float(max(np.nanmean(da), 0.0)) if np.isfinite(da).any() else None
 
     def end_curve(self, ctx: Context, v: dict) -> tuple | None:
-        """Value of the energy left at midnight from a one-day plan on today's day-ahead prices."""
+        """Value of the energy left at midnight from a one-day plan on today's day-ahead prices or the next day's forecast."""
         sim = self.cfg["simulator"]
         if sim.get("end_of_day", "target") != "curve":
             return None
-        da = np.asarray(v["da"], float)
+        col = "da_next" if sim.get("next_day_prices", "today") == "forecast" and "da_next" in v else "da"
+        da = np.asarray(v[col], float)
         if not np.isfinite(da).any():
             return None
-        key = (ctx.day, ctx.gate, float(np.nansum(da)))
-        if getattr(self, "_curve_key", None) != key:
+        key = (ctx.day, ctx.gate, col, da.round(6).tobytes())
+        cache = getattr(self, "_curves", None)
+        if cache is None or cache[0] != (ctx.day, ctx.gate):
+            cache = self._curves = ((ctx.day, ctx.gate), {})
+        if key not in cache[1]:
             da = np.where(np.isnan(da), np.nanmean(da), da)
             socs = np.linspace(self.bat.soc_min, self.bat.soc_max, int(sim.get("end_curve_points", 5)))
-            self._curve = (socs, next_day_value(da, self.bat, self.fees.on(ctx.day), socs))
-            self._curve_key = key
-        return self._curve
+            cache[1][key] = (socs, next_day_value(da, self.bat, self.fees.on(ctx.day), socs))
+        return cache[1][key]
 
     def solve(self, ctx: Context, v: dict) -> Plan:
         inp = self.day_input(ctx, v)
@@ -111,6 +130,7 @@ class Strategy:
             plan = solve_day(inp, self.bat, self.fees.on(ctx.day), self.soft, self.time_limit)
         self.plan_end = float(plan.soc[-1])
         self.plan_soc = plan.soc
+        self.mid_curve = inp.end_curve
         return plan
 
     def bids(self, ctx: Context, plan: Plan) -> pd.DataFrame:
@@ -122,6 +142,9 @@ class Strategy:
         cov = coverage(self.cfg, ctx.gate, ctx.index)
         limits = self.cfg["markets"][ctx.gate]["price_limits"]
         if plan.scen_trade is not None:
-            return curve(ctx.gate, ctx.index, plan.scen_price, np.round(plan.scen_trade, 3) * cov, limits,
-                         max_steps=self.cfg["markets"][ctx.gate].get("max_steps"))
+            b = curve(ctx.gate, ctx.index, plan.scen_price, np.round(plan.scen_trade, 3) * cov, limits,
+                      max_steps=self.cfg["markets"][ctx.gate].get("max_steps"), taking=False)
+            prev = [st for st in STAGES if st in (ctx.fixed or {})]
+            net = np.asarray(ctx.fixed[prev[-1]], float) if prev else np.zeros(len(ctx.index))
+            return with_forced(b, forced_volume(net, ctx.soc0, self.bat) * cov, ctx.gate, ctx.index, limits)
         return price_taking(ctx.gate, ctx.index, np.round(plan.trade[ctx.gate], 3) * cov, limits)

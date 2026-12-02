@@ -33,3 +33,11 @@ def test_uses_only_days_before_the_lag(cfg):
     p.loc[late, "actual"] += 500.0
     b = bias_corrected(cfg, p).set_index(["day", "slot"])["pred"]
     assert np.allclose(a.xs("2026-07-01").to_numpy(), b.xs("2026-07-01").to_numpy())
+
+
+def test_quantiles_get_the_point_forecast_shift(cfg):
+    p = _pred()
+    q = p.drop(columns="pred").assign(q10=90.0, q50=100.0, q90=110.0)
+    out = bias_corrected(cfg, q, ("q10", "q50", "q90"), p).set_index(["day", "slot"])
+    share = float(cfg["forecast"]["bias_correction"]["share"])
+    assert np.allclose(out.loc[("2026-07-01", 30), ["q10", "q50", "q90"]].to_numpy(float), np.array([90.0, 100.0, 110.0]) + share * 10.0)

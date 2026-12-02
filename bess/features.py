@@ -17,6 +17,7 @@ from .timeutils import local_midnight_utc
 NS = 96
 NEVER = np.iinfo(np.int64).max
 PRICES = ["da", "ida1", "ida2", "ida3"]
+NEXT = "da_next"
 
 
 def _ns(p) -> np.ndarray:
@@ -105,22 +106,22 @@ class Panel:
         lb = int(self.cfg["forecast"]["lookback_days"])
         F = self.calendar()
         for c in self.exog:
-            F[c] = np.where(self.pub[c] <= t[:, None], self.val[c], np.nan).ravel()
+            F[c] = np.where(self.pub[c] < t[:, None], self.val[c], np.nan).ravel()
         for c in COLS:
             V, P, dp = self.val[c], self.pub[c], self.day_pub[c]
-            known = np.where(P <= t[:, None], V, np.nan)
-            prev = np.vstack([np.full((1, NS), np.nan), np.where(P[:-1] <= t[1:, None], V[:-1], np.nan)])
+            known = np.where(P < t[:, None], V, np.nan)
+            prev = np.vstack([np.full((1, NS), np.nan), np.where(P[:-1] < t[1:, None], V[:-1], np.nan)])
             both = np.hstack([prev, known])
             filled = pd.DataFrame(both).ffill(axis=1).to_numpy()[:, -1]
             lag1 = np.full((n, NS), np.nan)
             lag7 = np.full((n, NS), np.nan)
             wk = np.full((n, NS), np.nan)
             for i in range(n):
-                picked = [j for j in range(i - 1, max(i - lb, 0) - 1, -1) if dp[j] <= t[i]][:7]
+                picked = [j for j in range(i - 1, max(i - lb, 0) - 1, -1) if dp[j] < t[i]][:7]
                 if picked:
                     lag1[i] = V[picked[0]]
                     lag7[i] = _nanmean(V[picked], 0)
-                if i >= 7 and dp[i - 7] <= t[i]:
+                if i >= 7 and dp[i - 7] < t[i]:
                     wk[i] = V[i - 7]
             F[f"{c}_d0"] = known.ravel()
             F[f"{c}_d0_mean"] = np.repeat(_nanmean(known, 1), NS)
@@ -161,7 +162,7 @@ class Panel:
         out = np.full(len(self.days), np.nan)
         for i in range(len(self.days)):
             for j in range(i - 1, max(i - 7, -1), -1):
-                if dp[j] <= t[i]:
+                if dp[j] < t[i]:
                     out[i] = m[j]
                     break
         return out
@@ -173,14 +174,20 @@ class Panel:
         out = np.full(len(self.days), np.nan)
         for i in range(len(self.days)):
             lo, hi = max(i - 1, 0) * NS, (i + 1) * NS
-            ok = (P[lo:hi] <= t[i]) & ~np.isnan(e[lo:hi])
+            ok = (P[lo:hi] < t[i]) & ~np.isnan(e[lo:hi])
             if ok.any():
                 out[i] = e[lo:hi][ok][-k:].mean()
         return out
 
+    def target(self, name: str) -> np.ndarray:
+        """Values of a target per day and slot; the next day's day-ahead price for da_next."""
+        if name == NEXT:
+            return np.vstack([self.val["da"][1:], np.full((1, NS), np.nan)]).ravel()
+        return self.val[name].ravel()
+
     def naive(self, target: str, X: pd.DataFrame) -> np.ndarray:
         """Phase 2 naive forecast of a target from the gate features."""
-        if target in PRICES:
+        if target in PRICES or target == NEXT:
             return X["da_d0"].fillna(X["da_lag1"]).to_numpy()
         if target in ("cap_up", "cap_dn", "ratio_up"):
             return X[f"{target}_d0"].fillna(X[f"{target}_lag1"]).to_numpy()

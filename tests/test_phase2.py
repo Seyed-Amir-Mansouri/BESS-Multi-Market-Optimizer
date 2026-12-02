@@ -164,14 +164,15 @@ def test_hourly_band_with_varying_ratio(cfg):
     assert plan.r_up.max() > 0.5
 
 
-def test_ivpee_on_net_revenue_and_afrr_income(cfg):
+@pytest.mark.parametrize("gross,energy", [(False, 5.0), (True, 100.0)])
+def test_ivpee_on_energy_and_afrr_income(cfg, gross, energy):
     bat = Battery.from_config(cfg)
-    fees = Fees(0.0, 0.0, 0.0, 0.07)
+    fees = Fees(0.0, 0.0, 0.0, 0.07, gross=gross)
     act = pd.DataFrame({"da": 100.0, "ida1": 95.0, "ida2": np.nan, "ida3": np.nan, "cap_up": 10.0, "cap_dn": 6.0,
                         "share_up": 0.0, "share_dn": 0.0, "e_up": 0.0, "e_dn": 0.0}, index=_idx())
     trades = {"da": np.full(4, 1.0), "ida1": np.full(4, -1.0)}
     out, _ = settle(act, trades, np.full(4, 2.0), np.full(4, 1.0), 5.0, bat, fees, 100.0)
-    assert out["tax"] == pytest.approx(-0.07 * (4 * 5.0 + 4 * 26.0) * 0.25)
+    assert out["tax"] == pytest.approx(-0.07 * (4 * energy + 4 * 26.0) * 0.25)
 
 
 def test_ivpee_schedule(cfg):
@@ -221,3 +222,63 @@ def test_discharge_wear_and_no_cycle_limit(cfg):
     bat = Battery.from_config(c)
     assert bat.deg_c == 0.0 and bat.deg_d == 3.0
     assert bat.max_cycles == float("inf")
+
+
+def test_operator_fees_add_to_charge_and_discharge_tolls(cfg):
+    f = Fees.from_config(cfg)
+    assert f.toll_discharge == pytest.approx(0.5 + 0.18285)
+    assert f.toll_charge == pytest.approx(0.0407 + 0.18285)
+
+
+def test_final_plan_never_charges_and_discharges_at_negative_prices(cfg):
+    bat = Battery.from_config(cfg)
+    n = 8
+    plan = solve_day(_day_input(n, np.full(n, -200.0), soc0=bat.soc_target), bat, NO_FEES)
+    x = plan.position["ida3"]
+    assert np.allclose(plan.soc, _stage_soc(x, bat.soc_target, eta=bat.eta_c), atol=1e-4)
+    assert x.min() < -1.0
+
+
+def test_price_impact_reduces_traded_volume(cfg):
+    bat = Battery.from_config(cfg)
+    n = 8
+    da = np.r_[np.full(4, 10.0), np.full(4, 100.0)]
+    free = solve_day(_day_input(n, da), bat, NO_FEES)
+    inp = _day_input(n, da)
+    inp.impact = {"da": (np.full(n, 10.0), np.full(n, 10.0))}
+    hit = solve_day(inp, bat, NO_FEES)
+    assert np.abs(hit.trade["da"]).sum() < np.abs(free.trade["da"]).sum()
+    assert hit.objective < free.objective
+
+
+def test_fill_robust_sales_need_charge_or_confirmed_purchases(cfg):
+    from bess.optim import solve_scenarios
+    bat = Battery.from_config(cfg)
+    n = 24
+    da = np.r_[np.full(12, 10.0), np.full(12, 100.0)]
+    inps = [_day_input(n, da + d, soc0=bat.soc_min) for d in (0.0, 1.0)]
+    free = solve_scenarios(inps, [0.5, 0.5], bat, NO_FEES, curve_stage="da")
+    safe = solve_scenarios(inps, [0.5, 0.5], bat, NO_FEES, curve_stage="da", robust=True)
+    assert free.scen_trade.max() > 1.0
+    assert safe.scen_trade.max() < 1e-6
+
+
+def test_continuous_limits_respect_the_value_kept_past_midnight():
+    from bess.continuous import ContinuousTrader
+    curve = (np.array([0.0, 20.0, 40.0]), np.array([0.0, 3000.0, 4000.0]))
+    below, above = ContinuousTrader._marginal(curve, 20.0)
+    assert below == pytest.approx(150.0) and above == pytest.approx(50.0)
+    assert ContinuousTrader._marginal(None, 20.0) == (0.0, np.inf)
+
+
+def test_continuous_reference_uses_only_auctions_published_before_the_session():
+    from types import SimpleNamespace
+    from bess.continuous import ContinuousTrader
+    idx = pd.date_range("2026-08-10", periods=4, freq="15min", tz="UTC")
+    vals = pd.DataFrame({"da": 50.0, "ida1": 60.0, "ida2": 70.0, "ida3": 90.0}, index=idx)
+    t0 = pd.Timestamp("2026-08-09 12:00", tz="UTC")
+    pubs = pd.DataFrame({"da": t0, "ida1": t0, "ida2": t0, "ida3": t0 + pd.Timedelta(hours=20)}, index=idx)
+    tr = ContinuousTrader.__new__(ContinuousTrader)
+    tr.md = SimpleNamespace(values=vals, pubs=pubs)
+    assert (tr._auction(idx, t0 + pd.Timedelta(hours=1)) == 70.0).all()
+    assert (tr._auction(idx) == 90.0).all()

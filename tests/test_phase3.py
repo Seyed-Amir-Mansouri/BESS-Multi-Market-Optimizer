@@ -104,7 +104,7 @@ def test_model_edge_compares_with_naive_on_past_days():
     assert e.asof(pd.Timestamp("2025-12-04")) < 0
 
 
-def test_recent_error_uses_only_values_published_by_the_gate():
+def test_recent_error_uses_only_values_published_before_the_gate():
     from bess.features import NEVER, NS, Panel
     p = Panel.__new__(Panel)
     p.days = np.array([0, 1])
@@ -116,7 +116,7 @@ def test_recent_error_uses_only_values_published_by_the_gate():
     p.pub = {"act": pub, "fc": np.full((2, NS), 0, dtype=np.int64)}
     t = np.array([NEVER - 1, pub[1, 3]])
     out = p.recent_error("act", "fc", t, 8)
-    assert out[1] == pytest.approx((4 * 6.0 + 4 * 16.0) / 8)
+    assert out[1] == pytest.approx((5 * 6.0 + 3 * 16.0) / 8)
     assert out[0] == pytest.approx(6.0)
 
 
@@ -193,3 +193,171 @@ def test_participation_links_keep_combinations_realistic(cfg):
     assert cfg.on("imbalance")
     with pytest.raises(KeyError):
         cfg.on("afrr_energy")
+
+
+def test_unheld_auction_stays_in_plan_and_clears_nothing(cfg, store):
+    from bess.bids import clear
+    from bess.market_simulator import Context
+    from bess.strategies.hybrid import Hybrid
+    cfg = _small(cfg)
+    _write(cfg, store, DAYS)
+    day = DAYS[10]
+    a, b = day_bounds_utc(day, cfg.tz)
+    store.write(pd.DataFrame({
+        "source": "test", "dataset": "test", "series": "ida1_price_es",
+        "delivery_start": pd.date_range(a, b, freq=QH, inclusive="left"), "resolution_min": 15, "value": np.nan,
+        "unit": "EUR/MWh", "published_at": market_time(cfg, "ida1", "results", day), "pub_source": "rule",
+        "fetched_at": pd.Timestamp("2026-02-01", tz="UTC")}).assign(delivery_end=lambda x: x.delivery_start + QH))
+    md = MarketData(store, cfg, DAYS[0], DAYS[-1])
+    assert md.day(day)["ida1"].isna().all()
+    h = Hybrid(md, cfg)
+    ctx = Context(day=day, gate="da", as_of=market_time(cfg, "da", "gate", day), index=md.index(day), soc0=5.0)
+    inp = h.day_input(ctx, h.forecasts(ctx))
+    assert inp.open["ida1"].any()
+    bids = pd.DataFrame({"market": "ida1", "delivery_start": md.index(day)[:4], "side": "sell", "price": -500.0,
+                         "quantity_mw": 1.0})
+    assert clear(bids, md.day(day)["ida1"], "sell").sum() == 0.0
+
+
+def test_gate_sends_nothing_when_an_earlier_result_is_unpublished():
+    from types import SimpleNamespace
+    from bess.market_simulator import Simulator
+    idx = pd.date_range("2026-01-01", periods=4, freq=QH, tz="UTC")
+    gate = pd.Timestamp("2026-01-01 10:00", tz="UTC")
+    sim = Simulator.__new__(Simulator)
+    sim.md = SimpleNamespace(pubs=pd.DataFrame({"da": [gate - pd.Timedelta("1h")] * 4, "ida1": [gate] * 4}, index=idx))
+    assert sim.confirmed(idx, {"da": np.ones(4)}, gate)
+    assert not sim.confirmed(idx, {"da": np.ones(4), "ida1": np.ones(4)}, gate)
+    assert sim.confirmed(idx, {"da": np.ones(4), "ida1": np.zeros(4)}, gate)
+
+
+@pytest.mark.parametrize("gate", ["da", "ida1", "ida2", "ida3"])
+def test_features_unchanged_when_later_publications_change(cfg, store, tmp_path, gate):
+    from bess.data.store import Store
+    _write(cfg, store, DAYS)
+    day = DAYS[12]
+    t = market_time(cfg, gate, "gate", day)
+    other = Store(tmp_path / f"later_{gate}")
+    rows = store.load()
+    rows["value"] = np.where(rows["published_at"] >= t, rows["value"] + 1000.0, rows["value"])
+    other.write(rows)
+    fa = Panel(MarketData(store, cfg, DAYS[0], DAYS[-1]), store, cfg)
+    fb = Panel(MarketData(other, cfg, DAYS[0], DAYS[-1]), other, cfg)
+    i = fa.pos[day]
+    rs = slice(i * NS, (i + 1) * NS)
+    a, b = fa.features(gate).iloc[rs], fb.features(gate).iloc[rs]
+    pd.testing.assert_frame_equal(a, b)
+    nxt = slice((i + 2) * NS, (i + 3) * NS)
+    assert not fa.features(gate).iloc[nxt].equals(fb.features(gate).iloc[nxt])
+
+
+def test_compare_reports_gap_worst_days_months_and_dropped():
+    from bess.backtest import compare, dropped, monthly
+    days = [f"2026-0{m}-{d:02d}" for m in (7, 8) for d in range(1, 11)]
+    pf = pd.DataFrame({"day": days, "excluded": False, "profit": 100.0, "penalty": 0.0, "shortfall_mwh": 0.0, "dropped": ""})
+    st = pf.assign(profit=np.r_[np.full(19, 50.0), [-10.0]])
+    st.loc[0, ["excluded", "dropped"]] = [True, "no day-ahead prices"]
+    t = compare({"pf": pf, "sto": st}).set_index("strategy")
+    assert t.loc["sto", "days"] == 19
+    assert t.loc["sto", "gap_eur"] == pytest.approx(19 * 100 - (18 * 50 - 10))
+    assert t.loc["sto", "worst10_day"] == pytest.approx((50 - 10) / 2)
+    m = monthly({"pf": pf, "sto": st})
+    assert m.loc["2026-07", "sto_pct_of_pf"] == pytest.approx(50.0)
+    assert list(dropped({"pf": pf, "sto": st})["day"]) == [days[0]]
+
+
+def test_dispatch_and_run_files_match_daily_results(cfg, store):
+    import json
+    from bess.backtest import results_path
+    _write(cfg, store, DAYS)
+    res = run(cfg, store, "pf", DAYS[5], DAYS[7], tag="d1")
+    disp = pd.read_parquet(results_path(cfg, "pf", "dispatch", "d1"))
+    by_day = disp.groupby("day")[["tax", "fees", "wear", "penalty"]].sum()
+    for col, key in (("tax", "tax"), ("fees", "fees"), ("wear", "degradation"), ("penalty", "penalty")):
+        assert np.allclose(by_day[col].to_numpy(), res.set_index("day")[key].to_numpy(), atol=0.005)
+    orders = pd.read_parquet(results_path(cfg, "pf", "bids", "d1"))
+    assert {"clearing_price", "accepted_mw", "forced"} <= set(orders.columns)
+    info = json.loads(results_path(cfg, "pf", "run", "d1").with_suffix(".json").read_text())
+    assert info["settings"]["battery"] and all(len(h) == 64 for h in info["inputs"].values())
+
+
+def test_quantile_scores_report_pinball_and_coverage():
+    from bess.forecast import quantile_scores
+    rng = np.random.default_rng(0)
+    a = rng.normal(size=4000)
+    q = pd.DataFrame({"target": "da", "gate": "da", "actual": a, "q10": -1.2816, "q50": 0.0, "q90": 1.2816})
+    s = quantile_scores(q).iloc[0]
+    assert abs(s["below_q10"] - 0.1) < 0.02 and abs(s["inside_q10_q90"] - 0.8) < 0.03
+    assert s["pinball_q50"] == pytest.approx(0.5 * np.abs(a).mean(), rel=1e-6)
+
+
+def test_expected_imbalance_uses_days_three_to_thirty_one_before():
+    from types import SimpleNamespace
+    from bess.market_simulator import Context
+    from bess.strategies.common import Strategy
+    idx = pd.date_range("2026-06-01", "2026-07-15", freq=QH, tz="UTC", inclusive="left")
+    day = pd.Timestamp("2026-07-10", tz="UTC")
+    price = np.where(idx >= day - pd.Timedelta(days=2), 999.0, 50.0 + (idx.hour == 5) * 10.0)
+    md = SimpleNamespace(imb=pd.DataFrame({"imb_short": price}, index=idx),
+                         slot=pd.Series((idx.hour * 4 + idx.minute // 15), index=idx))
+    s = Strategy.__new__(Strategy)
+    s.md, s.perfect = md, False
+    today = idx[(idx >= day) & (idx < day + pd.Timedelta(days=1))]
+    e = s.expected_imbalance(Context(day=day.date(), gate="da", as_of=day, index=today, soc0=0.0))
+    assert np.allclose(e[20:24], 60.0) and np.allclose(e[:20], 50.0)
+
+
+def test_continuous_fill_needs_trades_two_euros_beyond_limit_and_one_percent_cap(cfg, store):
+    from bess.battery import Battery, Fees
+    from bess.continuous import ContinuousTrader
+    idx = pd.date_range("2026-01-05 23:00", periods=96, freq=QH, tz="UTC")
+    tr = []
+    for k, a in enumerate(idx[:16]):
+        tr.append((a, a + QH, idx[0] - pd.Timedelta(hours=2), 50.0 + 20 * (k >= 8), 100.0))
+        tr.append((a, a + QH, idx[0] - pd.Timedelta(minutes=50), 50.0 + 20 * (k >= 8) + (5.0 if k >= 8 else -5.0), 300.0))
+    tape = pd.DataFrame(tr, columns=["start", "end", "t", "price", "mwh"])
+    t = ContinuousTrader(cfg, store, Battery.from_config(cfg), Fees(0.0, 0.0, 0.0, 0.0))
+    t.tape.window = lambda a, b: tape[(tape["t"] >= a) & (tape["t"] < b)]
+    mw, cash, orders = t.trade(idx[0].date(), idx, np.zeros(96), 5.0, idx[0] - pd.Timedelta(hours=1, minutes=30),
+                               idx[0] - pd.Timedelta(hours=1))
+    o = pd.DataFrame(orders)
+    assert (o["quantity_mw"] <= 0.01 * 300.0 / 0.25 + 1e-9).all()
+    sold = o[(o["side"] == "sell") & (o["quantity_mw"] > 0)]
+    assert len(sold) and np.allclose(cash[mw > 0], (mw * 0.25 * o[o["quantity_mw"] > 0].set_index("delivery_start").reindex(idx)["price"].fillna(0).to_numpy())[mw > 0])
+
+
+def test_gap_split_adds_up():
+    from bess.backtest import gap_split
+    f = lambda p: pd.DataFrame({"day": ["2026-08-01", "2026-08-02"], "excluded": False, "profit": p})
+    r = gap_split(f([40.0, 40.0]), f([100.0, 100.0]), f([90.0, 90.0]), f([70.0, 70.0]))
+    assert r["gap"] == 120.0 and r["day_ahead"] == 60.0 and r["continuous"] == 20.0 and r["intraday_auctions"] == 40.0
+
+
+def test_next_day_forecast_ignores_the_next_day_at_every_gate(cfg, store, tmp_path):
+    cfg = _small(cfg)
+    cfg.raw["forecast"]["gates"]["da_next"] = ["da", "ida1", "ida2", "ida3"]
+    _write(cfg, store, DAYS)
+    a = walk_forward(cfg, store, date(2025, 12, 1), DAYS[-1], ["da_next"])
+    assert set(a["gate"]) == {"da", "ida1", "ida2", "ida3"} and a["pred"].notna().any()
+    from bess.data.store import Store
+    other = Store(tmp_path / "other")
+    cut = date(2025, 12, 5)
+    _write(cfg, other, DAYS, shift=lambda d: 500.0 if d >= cut else 0.0)
+    b = walk_forward(cfg, other, date(2025, 12, 1), DAYS[-1], ["da_next"])
+    early = lambda x: x[x["day"] < str(cut)].sort_values(["gate", "day", "slot"])["pred"].to_numpy()
+    assert np.allclose(early(a), early(b), equal_nan=True)
+    late = lambda x: x[x["day"] == str(cut - timedelta(days=1))]["actual"].to_numpy()
+    assert np.allclose(late(b) - late(a), 500.0)
+
+
+def test_next_day_prices_are_known_only_after_their_publication(cfg, store):
+    from bess.forecast import known_next
+    _write(cfg, store, DAYS)
+    md = MarketData(store, cfg, DAYS[0], DAYS[-1])
+    d = DAYS[5]
+    pub = market_time(cfg, "da", "results", d + timedelta(days=1))
+    assert np.isnan(known_next(md, d, pub)).all()
+    v = known_next(md, d, pub + pd.Timedelta(seconds=1))
+    assert np.allclose(v, md.values.loc[md.index(d + timedelta(days=1)), "da"].to_numpy())
+    for g in ("da", "ida1", "ida2", "ida3"):
+        assert np.isnan(known_next(md, d, market_time(cfg, g, "gate", d))).all()

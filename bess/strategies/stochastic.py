@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 
 from ..calibration import calibrate
-from ..forecast import known, load_predictions, load_quantiles
+from ..forecast import bias_corrected, known, load_predictions, load_quantiles
 from ..bids import price_taking
 from ..market_simulator import Context, coverage
 from ..optim import STAGES, solve_scenarios
@@ -20,10 +20,15 @@ class Stochastic(LightGBM):
 
     def __init__(self, md, cfg):
         super().__init__(md, cfg)
-        pred = load_predictions(cfg, bias=True)
+        raw = load_predictions(cfg)
+        pred = bias_corrected(cfg, raw)
         quant = load_quantiles(cfg) if cfg["scenarios"].get("conditional") or cfg["scenarios"].get("method") == "quantile" else None
+        if quant is not None:
+            quant = bias_corrected(cfg, quant, tuple(c for c in quant.columns if c[:1] == "q" and c[1:].isdigit()), raw)
         cal = calibrate(cfg, pred, quant) if cfg["scenarios"].get("method") == "quantile" else None
         self.gen = ScenarioGenerator(ErrorModel(pred, cfg, quant if cfg["scenarios"].get("conditional") else None), cfg, cal)
+        if cfg["simulator"].get("next_day_prices", "today") == "forecast" and self.gen.only:
+            self.gen.only = list(self.gen.only) + ["da_next"]
         self.shortfall = float(cfg["simulator"]["shortfall_penalty_eur_per_mwh"])
         self.n_scen = []
         self.fallbacks = 0
@@ -38,6 +43,7 @@ class Stochastic(LightGBM):
         self.risk_alpha = float(risk.get("alpha", 0.9))
         self.single = str(sc.get("single_bid", "off"))
         self.single_margin = float(sc.get("single_bid_margin_eur", 5.0))
+        self.robust = bool(sc.get("fill_robust", True))
 
     def scenarios(self, ctx: Context, v: dict) -> tuple[list, np.ndarray]:
         slots = self.md.slot.loc[ctx.index].to_numpy()
@@ -65,12 +71,14 @@ class Stochastic(LightGBM):
                                    shortfall=self.shortfall, curve_stage=cur, light=True,
                                    nonanticipative=self.nonant, deliverable=self.deliverable,
                                    risk_weight=self.risk_weight, risk_alpha=self.risk_alpha,
-                                   single=self.single != "off")
+                                   single=self.single != "off", robust=self.robust)
         except RuntimeError:
             self.fallbacks += 1
             return self.bids(ctx, self.solve(ctx, v))
         self.plan_end = float(plan.soc[-1])
         self.plan_soc = plan.soc
+        cs = [i.end_curve for i in inps if i.end_curve is not None]
+        self.mid_curve = (cs[0][0], np.mean([c[1] for c in cs], axis=0)) if cs else None
         if self.single != "off" and plan.scen_trade is not None:
             return self.single_bids(ctx, plan)
         return self.bids(ctx, plan)

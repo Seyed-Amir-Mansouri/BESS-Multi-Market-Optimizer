@@ -150,6 +150,8 @@ class DayInput:
     soc0: float
     fixed: dict = field(default_factory=dict)
     trade_cap: dict = field(default_factory=dict)
+    impact: dict = field(default_factory=dict)
+    imb_cost: np.ndarray | None = None
     band_fixed: tuple | None = None
     ratio_up: np.ndarray | None = None
     end_price: float | None = None
@@ -229,11 +231,16 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
         final_slack = np.full(n + 1, soft_penalty)
     else:
         da = np.abs(_clean(inp.price["da"]))
-        final_slack = shortfall + np.r_[da[:1], da]
+        c = da if inp.imb_cost is None else np.where(np.isnan(inp.imb_cost), da, np.abs(inp.imb_cost))
+        final_slack = shortfall + np.r_[c[:1], c]
 
     prev = None
     prev_val = np.zeros(n)
     rev_terms, rev_const = [], np.zeros(n)
+    neg = np.zeros(n, bool)
+    for st in STAGES:
+        pr = np.asarray(inp.price[st], float)
+        neg |= np.asarray(inp.open[st], bool) & (np.nan_to_num(pr, nan=np.inf) + fees.toll_charge < 0)
     pos, trades, socs, flows = {}, {}, {}, {}
     last = len(STAGES) - 1
     current = next((st for st in STAGES if st not in inp.fixed), None)
@@ -241,7 +248,8 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
         if st in inp.fixed:
             x = lp.var(n, inp.fixed[st], inp.fixed[st])
             fx = np.asarray(inp.fixed[st], float)
-            rev_const += _clean(inp.price[st]) * (fx - prev_val) * dt
+            step = fx - prev_val
+            rev_const += _clean(inp.price[st]) * (np.maximum(step, 0.0) if fees.gross else step) * dt
             prev_val = fx
             pos[st] = x
             prev = x
@@ -268,7 +276,10 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
             b = lp.var(n, 0.0, tub, cost=w * (p * dt + fees.market * dt))
             if shared is not None and st != current:
                 shared[st] = (s, b)
-        rev_terms += [(-p * dt, s), (p * dt, b)]
+        rev_terms += [(-p * dt, s)] if fees.gross else [(-p * dt, s), (p * dt, b)]
+        if st in inp.impact:
+            for var, slope in zip((s, b), inp.impact[st]):
+                _impact(lp, var, np.nan_to_num(np.asarray(slope, float)), w, dt, P / 2.0)
         x = lp.var(n, -P, P)
         terms = [(1.0, x), (-1.0, s), (1.0, b)]
         if prev is not None:
@@ -288,6 +299,11 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
         c = lp.var(n, 0.0, P, cost=w * ((bat.deg_c + fees.toll_charge) * dt if final else inp.interim_cost * dt))
         d = lp.var(n, 0.0, P, cost=w * ((bat.deg_d + fees.toll_discharge) * dt if final else inp.interim_cost * dt))
         lp.con([(1.0, d), (-1.0, c), (-1.0, x)], 0.0, 0.0)
+        if final and neg.any():
+            rows = np.flatnonzero(neg)
+            z = lp.var(len(rows), 0.0, 1.0, integer=True)
+            lp.con([(1.0, c[rows]), (-P, z)], -np.inf, 0.0)
+            lp.con([(1.0, d[rows]), (P, z)], -np.inf, P)
         if inp.interim_exclusive and not final:
             flows[st] = (c, d)
             if binaries is None:
@@ -354,6 +370,16 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
     return pos, trades, socs, flows
 
 
+def _impact(lp: LP, v: np.ndarray, k: np.ndarray, w: float, dt: float, seg: float, pieces: int = 4) -> None:
+    """Convex piecewise-linear cost of moving the price by k EUR/MWh per MW traded, exact at every seg MW."""
+    if not (k > 0).any():
+        return
+    lp.add_cost(v, w * k * seg * dt)
+    for j in range(1, pieces):
+        z = lp.var(len(v), 0.0, np.inf, cost=w * 2.0 * k * seg * dt)
+        lp.con([(1.0, z), (-1.0, v)], -j * seg, np.inf)
+
+
 def _deliverable(lp: LP, inp: DayInput, xs: list, stage: str, bat: Battery, penalty: float) -> None:
     """Any mix of scenario positions in the last open market keeps the state of charge within limits."""
     n, dt, P = inp.n, inp.dt, bat.power
@@ -377,6 +403,28 @@ def _deliverable(lp: LP, inp: DayInput, xs: list, stage: str, bat: Battery, pena
     a, b = lp.var(k, 0.0, np.inf, cost=penalty), lp.var(k, 0.0, np.inf, cost=penalty)
     lp.con([(1.0, down[1:]), (1.0, a)], bat.soc_min, np.inf)
     lp.con([(1.0, up[1:]), (-1.0, b)], -np.inf, bat.soc_max)
+
+
+def _fill_robust(lp: LP, inp: DayInput, trades: list, bat: Battery, penalty: float) -> None:
+    """Charge stays within limits if all offered sales fill and no purchase does, and the other way round."""
+    n, dt = inp.n, inp.dt
+    prev = [st for st in STAGES if st in inp.fixed]
+    conf = np.asarray(inp.fixed[prev[-1]], float) if prev else np.zeros(n)
+    sell_c, buy_c = np.maximum(conf, 0.0), np.maximum(-conf, 0.0)
+    U, V = lp.var(n, 0.0, np.inf), lp.var(n, 0.0, np.inf)
+    for s, b in trades:
+        lp.con([(1.0, U), (-1.0, s)], 0.0, np.inf)
+        lp.con([(1.0, V), (-1.0, b)], 0.0, np.inf)
+    low, high = lp.var(n + 1, -np.inf, np.inf), lp.var(n + 1, -np.inf, np.inf)
+    lp.con([(1.0, low[:1])], inp.soc0, inp.soc0)
+    lp.con([(1.0, high[:1])], inp.soc0, inp.soc0)
+    lp.con([(1.0, low[1:]), (-1.0, low[:-1]), (dt / bat.eta_d, U)], dt * (buy_c * bat.eta_c - sell_c / bat.eta_d),
+           dt * (buy_c * bat.eta_c - sell_c / bat.eta_d))
+    lp.con([(1.0, high[1:]), (-1.0, high[:-1]), (-dt * bat.eta_c, V)], dt * (buy_c * bat.eta_c - sell_c / bat.eta_d),
+           dt * (buy_c * bat.eta_c - sell_c / bat.eta_d))
+    a, c = lp.var(n, 0.0, np.inf, cost=penalty), lp.var(n, 0.0, np.inf, cost=penalty)
+    lp.con([(1.0, low[1:]), (1.0, a)], bat.soc_min, np.inf)
+    lp.con([(1.0, high[1:]), (-1.0, c)], -np.inf, bat.soc_max)
 
 
 def _groups(inps: list, curve: str | None, nonanticipative) -> np.ndarray | None:
@@ -411,7 +459,8 @@ def _cvar(lp: LP, spans: list, probs: np.ndarray, weight: float, alpha: float) -
 def solve_scenarios(inps: list, probs, bat: Battery, fees: Fees, soft_penalty: float = 1e4, time_limit: float = 30.0,
                     shortfall: float | None = None, curve_stage: str | None = None, light: bool = False,
                     nonanticipative: bool | int | str = False, deliverable: bool = False,
-                    risk_weight: float = 0.0, risk_alpha: float = 0.9, single: bool = False) -> Plan:
+                    risk_weight: float = 0.0, risk_alpha: float = 0.9, single: bool = False,
+                    robust: bool = False) -> Plan:
     """Maximise expected profit over scenarios with a shared band and a price-monotone current-market curve."""
     probs = np.asarray(probs, float) / np.sum(probs)
     n = inps[0].n
@@ -458,6 +507,9 @@ def solve_scenarios(inps: list, probs, bat: Battery, fees: Fees, soft_penalty: f
                        0.0 if single else np.where(eq, 0.0, -np.inf), 0.0)
             if deliverable:
                 _deliverable(lp, inps[0], [b[0][curve] for b in blocks], curve, bat,
+                             shortfall if shortfall is not None else soft_penalty)
+            if robust:
+                _fill_robust(lp, inps[0], [b[1][curve] for b in blocks], bat,
                              shortfall if shortfall is not None else soft_penalty)
         return lp, blocks, r_up, r_dn
 

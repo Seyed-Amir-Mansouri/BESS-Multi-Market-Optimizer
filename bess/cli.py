@@ -58,6 +58,9 @@ def cmd_download(cfg, args):
             elif src == "mic":
                 from .data.mic import MicDownloader
                 counts = MicDownloader(cfg, store).download(start, end, force=args.force)
+            elif src == "archives":
+                from .data.omie_archives import ArchiveDownloader
+                counts = ArchiveDownloader(cfg, store).download(start, end, force=args.force)
             elif src == "esios":
                 from .data.esios import EsiosClient
                 client = EsiosClient(cfg, store)
@@ -105,6 +108,28 @@ def cmd_parse(cfg, args):
     return 0
 
 
+def cmd_curves(cfg, args):
+    from .data.curves import CurveStore
+    start, end = _dates(cfg, args)
+    cs = CurveStore(cfg, _store(cfg))
+    for k, v in cs.build(start, end, force=args.force).items():
+        print(f"   {k:10s} {v:>12,} curve steps")
+    print(f"   volumes    {cs.volumes(start, end):>12,} rows in store")
+    from .data.curves import build_slopes
+    print(f"   slopes     {build_slopes(cfg, _store(cfg), start, end):>12,} rows")
+    return 0
+
+
+def cmd_gap(cfg, args):
+    from .backtest import gap_split, load_results
+    t = args.tag
+    r = gap_split(load_results(cfg, args.strategy, t), load_results(cfg, "pf", t),
+                  load_results(cfg, "pf", f"{t}_auctions"), load_results(cfg, "pf", f"{t}_dafix"))
+    for k, v in r.items():
+        print(f"{k:18s} {v:>14,.0f}")
+    return 0
+
+
 def cmd_fill(cfg, args):
     from .data.fill import run_fill
     out = run_fill(_store(cfg), cfg)
@@ -123,9 +148,13 @@ def _strategies(arg):
 
 
 def _print_compare(results):
-    from .backtest import compare
-    t = compare(results)
-    print(t.to_string(index=False, float_format=lambda x: f"{x:,.1f}"))
+    from .backtest import compare, dropped, monthly
+    fmt = lambda x: f"{x:,.1f}"
+    print(compare(results).to_string(index=False, float_format=fmt))
+    print(monthly(results).to_string(float_format=fmt))
+    d = dropped(results)
+    if not d.empty:
+        print(d.to_string(index=False))
 
 
 def cmd_backtest(cfg, args):
@@ -169,8 +198,13 @@ def cmd_forecast(cfg, args):
     from .forecast import accuracy, walk_forward
     start = date.fromisoformat(args.start) if args.start else None
     end = date.fromisoformat(args.end) if args.end else None
-    out = walk_forward(cfg, _store(cfg), start, end, args.target or None, log=log.info)
-    print(accuracy(out).to_string(index=False, float_format=lambda x: f"{x:,.3f}"))
+    q = [float(x) for x in cfg["forecast"]["quantile_levels"]] if args.quantiles else None
+    out = walk_forward(cfg, _store(cfg), start, end, args.target or None, log=log.info, quantiles=q)
+    if q:
+        from .forecast import quantile_scores
+        print(quantile_scores(out).to_string(index=False, float_format=lambda x: f"{x:,.3f}"))
+    else:
+        print(accuracy(out).to_string(index=False, float_format=lambda x: f"{x:,.3f}"))
     return 0
 
 
@@ -282,7 +316,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("check-network", help="probe the data hosts").set_defaults(fn=cmd_check_network)
 
     d = sub.add_parser("download", help="download and clean data")
-    d.add_argument("source", nargs="?", default="all", choices=SOURCES + ["all"])
+    d.add_argument("source", nargs="?", default="all", choices=SOURCES + ["archives", "all"])
     d.add_argument("--start"); d.add_argument("--end")
     d.add_argument("--force", action="store_true", help="re-download files already cached")
     d.set_defaults(fn=cmd_download)
@@ -291,6 +325,16 @@ def build_parser() -> argparse.ArgumentParser:
     pa.add_argument("source", nargs="?", default="all", choices=SOURCES + ["all"])
     pa.add_argument("--start"); pa.add_argument("--end")
     pa.set_defaults(fn=cmd_parse)
+
+    cu = sub.add_parser("curves", help="build compact auction curves and cleared volumes from OMIE archives")
+    cu.add_argument("--start"); cu.add_argument("--end")
+    cu.add_argument("--force", action="store_true")
+    cu.set_defaults(fn=cmd_curves)
+
+    gp = sub.add_parser("gap", help="split the gap to foresight using runs tagged T, T_auctions and T_dafix")
+    gp.add_argument("--tag", required=True)
+    gp.add_argument("--strategy", default="sto")
+    gp.set_defaults(fn=cmd_gap)
 
     sub.add_parser("fill", help="fill gaps and list unavailable market days").set_defaults(fn=cmd_fill)
 
@@ -310,6 +354,7 @@ def build_parser() -> argparse.ArgumentParser:
     f = sub.add_parser("forecast", help="walk-forward LightGBM forecasts")
     f.add_argument("--target", action="append")
     f.add_argument("--start"); f.add_argument("--end")
+    f.add_argument("--quantiles", action="store_true", help="train the quantile models of forecast.quantile_levels")
     f.set_defaults(fn=cmd_forecast)
 
     r = sub.add_parser("report", help="write the HTML backtest report")

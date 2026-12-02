@@ -73,6 +73,7 @@ def calibrate(cfg, pred: pd.DataFrame, quant: pd.DataFrame) -> dict:
         S = np.maximum((_matrix(grp, "q90", pos) - _matrix(grp, "q10", pos)) / 2.0, floor)
         Z = (A - P) / S
         lv = levels(cfg, t)
+        lag_t = lag + int(t == "da_next")
         off = np.zeros((len(days), NS, len(lv)))
         if native:
             for j, l in enumerate(lv):
@@ -84,14 +85,14 @@ def calibrate(cfg, pred: pd.DataFrame, quant: pd.DataFrame) -> dict:
         pit = np.full((len(days), NS), np.nan)
         tau, seen = np.tile(lv, (blocks, 1)), 0
         for i, d in enumerate(dd):
-            while gamma > 0 and seen < i and dd[seen] <= d - timedelta(days=lag):
+            while gamma > 0 and seen < i and dd[seen] <= d - timedelta(days=lag_t):
                 for b in range(blocks):
                     zk, qk = Z[seen, block == b], zq[seen, block == b]
                     ok = np.isfinite(zk) & np.isfinite(qk).all(axis=1)
                     if ok.any():
                         tau[b] += gamma * (lv - (zk[ok][:, None] < qk[ok]).mean(axis=0))
                 seen += 1
-            sel = (dd >= d - timedelta(days=window)) & (dd <= d - timedelta(days=lag))
+            sel = (dd >= d - timedelta(days=window)) & (dd <= d - timedelta(days=lag_t))
             if sel.sum() < min_days:
                 continue
             for b in range(blocks):
