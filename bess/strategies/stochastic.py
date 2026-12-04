@@ -32,6 +32,7 @@ class Stochastic(LightGBM):
         self.shortfall = float(cfg["simulator"]["shortfall_penalty_eur_per_mwh"])
         self.n_scen = []
         self.fallbacks = 0
+        self.fallback_gates = []
         sc = cfg.get("stochastic") or {}
         self.band_mode = str(sc.get("band", "deterministic"))
         na = sc.get("nonanticipative", True)
@@ -74,6 +75,7 @@ class Stochastic(LightGBM):
                                    single=self.single != "off", robust=self.robust)
         except RuntimeError:
             self.fallbacks += 1
+            self.fallback_gates.append(ctx.gate)
             return self.bids(ctx, self.solve(ctx, v))
         self.plan_end = float(plan.soc[-1])
         self.plan_soc = plan.soc

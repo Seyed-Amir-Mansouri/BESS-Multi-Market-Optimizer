@@ -431,6 +431,7 @@ class Simulator:
         n = len(idx)
         fixed, trades, band = {}, {}, None
         paid, curves_used = {}, {}
+        fb0 = len(getattr(strategy, "fallback_gates", []))
         cont_mw, cont_cash, cont_orders = np.zeros(n), np.zeros(n), []
         prev = np.zeros(n)
         bids = []
@@ -504,6 +505,9 @@ class Simulator:
         res["day"] = str(day)
         res["markets_held"] = ",".join(m for m in STAGES if act[m].notna().any())
         res["curves_used"] = ",".join(m for m, u in curves_used.items() if u)
+        fb = list(getattr(strategy, "fallback_gates", []))[fb0:]
+        res["fallbacks"] = len(fb)
+        res["fallback_gates"] = ",".join(fb)
         plan_end = strategy.plan_end if getattr(strategy, "plan_end", None) is not None else self.bat.soc_target
         bids = orders(pd.concat(bids, ignore_index=True), act) if bids else pd.DataFrame()
         if cont_orders:
