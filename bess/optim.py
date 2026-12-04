@@ -343,19 +343,19 @@ def _scenario(lp: LP, inp: DayInput, bat: Battery, fees: Fees, w: float, r_up, r
             hd = lp.var(n, 0.0, np.inf, cost=w * soft_penalty)
             lp.con([(1.0, x), (1.0, r_up), (-1.0, hu)], -np.inf, P - inp.headroom_sell)
             lp.con([(1.0, x), (-1.0, r_dn), (1.0, hd)], -P + inp.headroom, np.inf)
-        if inp.end_curve is not None:
-            xs, vs = (np.asarray(a, float) for a in inp.end_curve)
-            seg = lp.var(len(xs) - 1, 0.0, np.diff(xs), cost=-w * np.diff(vs) / np.diff(xs))
-            lp.row([(1.0, soc[n:]), (-1.0, seg)], xs[0], xs[0])
-        elif inp.end_price is None:
-            tp = lp.var(1, 0.0, np.inf, cost=w * soft_penalty)
-            tn = lp.var(1, 0.0, np.inf, cost=w * soft_penalty)
-        else:
-            tp = lp.var(1, 0.0, np.inf, cost=-w * inp.end_price * bat.eta_d)
-            tn = lp.var(1, 0.0, np.inf, cost=w * inp.end_price / bat.eta_c)
-        if inp.end_curve is None:
-            lp.con([(1.0, soc[n:]), (-1.0, tp), (1.0, tn)], bat.soc_target, bat.soc_target)
         if final:
+            if inp.end_curve is not None:
+                xs, vs = (np.asarray(a, float) for a in inp.end_curve)
+                seg = lp.var(len(xs) - 1, 0.0, np.diff(xs), cost=-w * np.diff(vs) / np.diff(xs))
+                lp.row([(1.0, soc[n:]), (-1.0, seg)], xs[0], xs[0])
+            else:
+                if inp.end_price is None:
+                    tp = lp.var(1, 0.0, np.inf, cost=w * soft_penalty)
+                    tn = lp.var(1, 0.0, np.inf, cost=w * soft_penalty)
+                else:
+                    tp = lp.var(1, 0.0, np.inf, cost=-w * inp.end_price * bat.eta_d)
+                    tn = lp.var(1, 0.0, np.inf, cost=w * inp.end_price / bat.eta_c)
+                lp.con([(1.0, soc[n:]), (-1.0, tp), (1.0, tn)], bat.soc_target, bat.soc_target)
             lp.add_cost(r_up, w * (bat.deg_d + fees.toll_discharge) * a_up * dt)
             lp.add_cost(r_dn, w * (bat.deg_c + fees.toll_charge) * a_dn * dt)
             if np.isfinite(bat.max_cycles):

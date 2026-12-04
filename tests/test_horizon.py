@@ -64,3 +64,15 @@ def test_scaled_errors_follow_todays_range(cfg):
     em = ErrorModel(pred, cfg, q)
     e = em.scaled("ida2", "ida1", np.arange(10), pd.Timestamp(days[-1]).date())
     assert np.allclose(np.abs(e), 20.0)
+
+
+def test_midnight_value_counts_once_so_evening_day_ahead_sales_go_ahead(cfg):
+    bat, fees = Battery.from_config(cfg), Fees.from_config(cfg)
+    n = 96
+    price = np.r_[np.full(72, 60.0), np.full(24, 200.0)]
+    socs = np.linspace(bat.soc_min, bat.soc_max, 5)
+    inp = _inp(cfg, n, price, (socs, socs * 100.0), soc0=bat.soc_max)
+    inp.open = {st: np.full(n, st == "da") for st in STAGES}
+    plan = solve_scenarios([inp], [1.0], bat, fees)
+    assert plan.trade["da"][72:].sum() * 0.25 > 5.0
+    assert plan.soc[-1] < bat.soc_max - 5.0
