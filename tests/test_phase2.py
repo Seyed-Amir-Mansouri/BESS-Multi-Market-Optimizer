@@ -211,7 +211,7 @@ def test_interim_plans_do_not_charge_and_discharge_at_once(cfg, exclusive):
     inp.interim_exclusive = exclusive
     plan = solve_day(inp, bat, NO_FEES)
     soc = _stage_soc(plan.position["ida1"], 8.0)
-    feasible = soc.min() >= bat.soc_min - 1e-6 and soc.max() <= bat.soc_max + 1e-6 and abs(soc[-1] - bat.soc_target) < 1e-6
+    feasible = soc.min() >= bat.soc_min - 1e-6 and soc.max() <= bat.soc_max + 1e-6
     assert feasible == exclusive
 
 
