@@ -373,6 +373,8 @@ simulator:
   soc_margin_mwh: 2.0
   interim_cycle_cost_eur_per_mwh: 0.0
   interim_exclusive: true
+  liquidity_cap: {share: null, max_mw: 20.0}
+  liquidity_cap_note: "share caps each intraday auction bid per side and quarter-hour at share x that auction's cleared volume, at most max_mw. Strategies use the median volume of the same quarter-hour 2 to 8 days before, foresight the actual volume. The day-ahead is not capped: 1% of its volume is far above the battery power. null turns it off."
   gate_market_only: false
   gate_market_only_note: "true plans only the market whose gate is now (DA at 12:00 D-1, then IDA1, IDA2, IDA3 each at its own gate), as Model 2 does; later auctions are not in the plan until their gate. Continuous trading and the end-of-day curve are unchanged. Foresight (pf) always plans all markets."
   solver_time_limit_s: 30

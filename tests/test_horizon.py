@@ -1,5 +1,6 @@
 """Next-day value, deliverable curves and range-scaled scenarios."""
 import numpy as np
+import pytest
 import pandas as pd
 
 from bess.battery import Battery, Fees
@@ -76,3 +77,25 @@ def test_midnight_value_counts_once_so_evening_day_ahead_sales_go_ahead(cfg):
     plan = solve_scenarios([inp], [1.0], bat, fees)
     assert plan.trade["da"][72:].sum() * 0.25 > 5.0
     assert plan.soc[-1] < bat.soc_max - 5.0
+
+
+def test_midnight_value_enters_the_objective_once(cfg):
+    bat, fees = Battery.from_config(cfg), Fees.from_config(cfg)
+    socs = np.linspace(bat.soc_min, bat.soc_max, 5)
+    inp = _inp(cfg, 96, np.full(96, 100.0), (socs, socs * 100.0), soc0=0.75 * bat.soc_max)
+    inp.open = {st: np.full(96, st == "da") for st in STAGES}
+    plan = solve_scenarios([inp], [1.0], bat, fees)
+    assert np.abs(plan.trade["da"]).max() < 1e-6
+    assert plan.objective == pytest.approx(100.0 * (0.75 * bat.soc_max - bat.soc_min), rel=1e-6)
+
+
+def test_liquidity_cap_limits_each_intraday_bid(cfg):
+    bat, fees = Battery.from_config(cfg), Fees.from_config(cfg)
+    n = 96
+    p = np.r_[np.full(48, 20.0), np.full(48, 200.0)]
+    inp = _inp(cfg, n, p, None, soc0=0.5 * bat.soc_max)
+    inp.open = {st: np.full(n, st == "ida2") for st in STAGES}
+    inp.trade_cap = {"ida2": np.full(n, 3.0)}
+    plan = solve_scenarios([inp], [1.0], bat, fees)
+    assert np.abs(plan.trade["ida2"]).max() <= 3.0 + 1e-6
+    assert np.abs(plan.trade["ida2"]).max() > 1.0
