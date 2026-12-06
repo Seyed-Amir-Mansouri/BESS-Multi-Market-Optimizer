@@ -85,6 +85,8 @@ stochastic:
   risk_note: "Objective = mean profit over the 32 paths + weight x mean of the worst (1 - alpha) share of paths (CVaR). To be frozen before the holdout test."
   fill_robust: true
   fill_robust_note: "The charge stays within limits for any mix of filled and unfilled orders of the auction being bid: lowest charge with all sales and no purchases filled, highest with the opposite. Sales are therefore covered by current charge plus confirmed purchases."
+  fill_robust_da: true
+  fill_robust_da_note: "false lifts the fill rule at the day-ahead gate only; intraday gates keep it when fill_robust is true."
   single_bid: "off"
   single_bid_note: "off sends a stepped curve whose limits come from the optimal trade under each of the 32 price paths, the break-even sweep; only the volume needed to keep the confirmed schedule feasible is price-taking and flagged. take and limit send one quantity per quarter-hour."
   single_bid_margin_eur: 5.0
@@ -375,7 +377,7 @@ simulator:
   interim_exclusive: true
   liquidity_cap: {share: null, max_mw: 20.0}
   liquidity_cap_note: "share caps each intraday auction bid per side and quarter-hour at share x that auction's cleared volume, at most max_mw. Strategies use the median volume of the same quarter-hour 2 to 8 days before, foresight the actual volume. The day-ahead is not capped: 1% of its volume is far above the battery power. null turns it off."
-  gate_market_only: false
+  gate_market_only: true
   gate_market_only_note: "true plans only the market whose gate is now (DA at 12:00 D-1, then IDA1, IDA2, IDA3 each at its own gate), as Model 2 does; later auctions are not in the plan until their gate. Continuous trading and the end-of-day curve are unchanged. Foresight (pf) always plans all markets."
   solver_time_limit_s: 30
   solver: gurobi

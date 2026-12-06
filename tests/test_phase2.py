@@ -282,3 +282,11 @@ def test_continuous_reference_uses_only_auctions_published_before_the_session():
     tr.md = SimpleNamespace(values=vals, pubs=pubs)
     assert (tr._auction(idx, t0 + pd.Timedelta(hours=1)) == 70.0).all()
     assert (tr._auction(idx) == 90.0).all()
+
+
+@pytest.mark.parametrize("robust,robust_da,da,ida2", [(True, True, True, True), (True, False, False, True), (False, True, False, False)])
+def test_fill_robust_day_ahead_switch(robust, robust_da, da, ida2):
+    from bess.strategies.stochastic import Stochastic
+    s = object.__new__(Stochastic)
+    s.robust, s.robust_da = robust, robust_da
+    assert s.robust_at("da") is da and s.robust_at("ida2") is ida2

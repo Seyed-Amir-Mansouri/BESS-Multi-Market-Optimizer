@@ -45,6 +45,11 @@ class Stochastic(LightGBM):
         self.single = str(sc.get("single_bid", "off"))
         self.single_margin = float(sc.get("single_bid_margin_eur", 5.0))
         self.robust = bool(sc.get("fill_robust", True))
+        self.robust_da = bool(sc.get("fill_robust_da", True))
+
+    def robust_at(self, gate: str) -> bool:
+        """Whether the fill rule applies at this gate."""
+        return self.robust and (self.robust_da or gate != "da")
 
     def scenarios(self, ctx: Context, v: dict) -> tuple[list, np.ndarray]:
         slots = self.md.slot.loc[ctx.index].to_numpy()
@@ -72,7 +77,7 @@ class Stochastic(LightGBM):
                                    shortfall=self.shortfall, curve_stage=cur, light=True,
                                    nonanticipative=self.nonant, deliverable=self.deliverable,
                                    risk_weight=self.risk_weight, risk_alpha=self.risk_alpha,
-                                   single=self.single != "off", robust=self.robust)
+                                   single=self.single != "off", robust=self.robust_at(ctx.gate))
         except RuntimeError:
             self.fallbacks += 1
             self.fallback_gates.append(ctx.gate)
