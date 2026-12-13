@@ -290,3 +290,22 @@ def test_fill_robust_day_ahead_switch(robust, robust_da, da, ida2):
     s = object.__new__(Stochastic)
     s.robust, s.robust_da = robust, robust_da
     assert s.robust_at("da") is da and s.robust_at("ida2") is ida2
+
+
+def test_repair_undoes_what_the_battery_cannot_deliver(cfg):
+    from bess.battery import Battery
+    from bess.market_simulator import repair
+    bat = Battery.from_config(cfg)
+    x = np.array([bat.power, bat.power, bat.power, -bat.power, -bat.power, -bat.power, -bat.power, -bat.power, -bat.power])
+    q = repair(x, bat.soc_min + 1.0, bat, np.ones(len(x), bool))
+    y = x + q
+    soc = np.cumsum(np.r_[bat.soc_min + 1.0, np.where(y > 0, -y / bat.eta_d, -y * bat.eta_c) * 0.25])
+    assert np.all(np.abs(y) <= bat.power + 1e-9) and soc.min() >= bat.soc_min - 1e-6 and soc.max() <= bat.soc_max + 1e-6
+    assert q[1] < 0 and q[0] > -bat.power
+    assert np.all(repair(x, bat.soc_min + 1.0, bat, np.zeros(len(x), bool)) == 0)
+
+
+def test_ivpee_off_by_default():
+    from bess.battery import Fees
+    from bess.config import load_config
+    assert Fees.from_config(load_config()).on(date(2026, 8, 1)).ivpee == 0.0

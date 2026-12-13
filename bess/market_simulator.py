@@ -202,6 +202,23 @@ def cleared_soc(x: np.ndarray, soc0: float, bat: Battery, dt: float = 0.25, tol:
     return soc
 
 
+def repair(x: np.ndarray, soc0: float, bat: Battery, open_: np.ndarray, dt: float = 0.25, tol: float = 1e-3) -> np.ndarray:
+    """Continuous trades that undo the part of the cleared position the battery cannot deliver, where trading is still open."""
+    q = np.zeros(len(x))
+    s = soc0
+    for i, y in enumerate(x):
+        p = min(max(y, -bat.power), bat.power)
+        if p > 0:
+            p = min(p, max(s - bat.soc_min, 0.0) * bat.eta_d / dt)
+        else:
+            p = max(p, -max(bat.soc_max - s, 0.0) / (bat.eta_c * dt))
+        if open_[i]:
+            q[i] = p - y
+        y = y + q[i]
+        s = _step(s, max(-y, 0.0), max(y, 0.0), bat, dt, tol)[0]
+    return q
+
+
 def deviation(sign: float, y: float, a_up: float, a_dn: float, r_up: float, r_dn: float, s: float, bat: Battery,
               imb: dict, dt: float = 0.25) -> float:
     """Deliberate deviation in MW for one quarter-hour within free power and the charge kept for the band."""
@@ -377,6 +394,7 @@ class Simulator:
         self.imb = cfg["simulator"].get("imbalance") or {}
         self.sign = imbalance_sign(cfg, Store(cfg.data_dir)) if cfg.on("imbalance") else None
         self.continuous = cfg.on("continuous") and (afrr or self.sign is not None)
+        self.fix = cfg.on("continuous") and not self.continuous and bool(self.rcfg.get("repair", False))
         hard = str(cfg["simulator"].get("cycle_limit", "soft")) == "hard"
         self.budget = self.bat.max_cycles * self.bat.energy if hard else None
         g = (cfg["simulator"].get("energy_offer") or {}) if afrr else {}
@@ -415,6 +433,16 @@ class Simulator:
         q = rebalance(idx, x, a_up, a_dn, r_up, r_dn, soc0, plans, self.bat, self.rcfg, budget=self.budget,
                       guard=self.guard, guard_lag=self.guard_lag, sign=sign, imb=self.imb, dev_out=dev)
         return q, dev
+
+    def open_after(self, idx: pd.DatetimeIndex, trades: dict) -> np.ndarray:
+        """Quarter-hours still open in continuous trading after the last published result that set their position."""
+        lead = pd.Timedelta(minutes=float(self.rcfg.get("lead_min", 60)))
+        last = pd.Series(pd.NaT, index=idx, dtype="datetime64[ns, UTC]")
+        for st, t in trades.items():
+            if st in STAGES and st in self.md.pubs:
+                pub = pd.to_datetime(self.md.pubs.loc[idx, st], utc=True).where(np.abs(np.asarray(t, float)) > 0)
+                last = last.where(last.notna() & (pub.isna() | (last >= pub)), pub)
+        return (last.isna() | (idx >= last + lead)).to_numpy()
 
     def confirmed(self, idx: pd.DatetimeIndex, trades: dict, as_of: pd.Timestamp) -> bool:
         """Whether every earlier auction with a cleared trade had its result published before the gate."""
@@ -486,6 +514,8 @@ class Simulator:
         if band is None:
             band = (np.zeros(n), np.zeros(n))
         q, dev = self._rebalance(idx, act, prev, band, soc_actual, plans) if rebal else (None, None)
+        if q is None and self.fix:
+            q = repair(prev + cont_mw, soc_actual, self.bat, self.open_after(idx, trades))
         detail = {}
         act = act.copy()
         for st, pp in paid.items():

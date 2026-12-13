@@ -20,7 +20,8 @@ def cfg(tmp_path):
                                                              "report_dir": str(tmp_path / "reports")},
                                                    "battery": {"power_mw": 5.0, "energy_mwh": 10.0,
                                                                "degradation_eur_per_mwh": 3.0, "degradation_on": "both"},
-                                                   "simulator": {"cycle_limit": "hard"}})
+                                                   "simulator": {"cycle_limit": "hard"},
+                                                   "fees": {"ivpee_rate": {"enabled": True}}})
 
 
 @pytest.fixture

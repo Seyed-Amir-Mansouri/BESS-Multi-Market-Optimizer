@@ -52,7 +52,7 @@ class PerfectForesight(Strategy):
         if not np.isfinite(da).any():
             return None
         da = np.where(np.isnan(da), np.nanmean(da), da)
-        pts = int((self.cfg.raw.get("perfect_foresight") or {}).get("end_curve_points", sim.get("end_curve_points", 5)))
+        pts = int((self.cfg.raw.get("perfect_foresight") or {}).get("end_curve_points") or sim.get("end_curve_points", 5))
         socs = np.linspace(self.bat.soc_min, self.bat.soc_max, pts)
         self._next = (ctx.day, (socs, next_day_value(da, self.bat, self.fees.on(ctx.day), socs)))
         return self._next[1]

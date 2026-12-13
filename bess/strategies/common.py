@@ -42,7 +42,7 @@ class Strategy:
         self.soc_margin = None if m is None else np.resize(np.asarray(m, float), 24)
         self.interim_cost = float(sim.get("interim_cycle_cost_eur_per_mwh", 0.0))
         self.interim_exclusive = bool(sim.get("interim_exclusive", False))
-        self.gate_market_only = bool(sim.get("gate_market_only", False)) and not self.perfect
+        self.gate_market_only = bool(sim.get("gate_market_only", False))
         liq = sim.get("liquidity_cap") or {}
         self.liq_share = None if liq.get("share") is None else float(liq["share"])
         self.liq_max = float(liq.get("max_mw", 20.0))
