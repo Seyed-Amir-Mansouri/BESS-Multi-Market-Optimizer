@@ -211,6 +211,7 @@ def test_unheld_auction_stays_in_plan_and_clears_nothing(cfg, store):
     md = MarketData(store, cfg, DAYS[0], DAYS[-1])
     assert md.day(day)["ida1"].isna().all()
     h = Hybrid(md, cfg)
+    h.gate_market_only = False
     ctx = Context(day=day, gate="da", as_of=market_time(cfg, "da", "gate", day), index=md.index(day), soc0=5.0)
     inp = h.day_input(ctx, h.forecasts(ctx))
     assert inp.open["ida1"].any()

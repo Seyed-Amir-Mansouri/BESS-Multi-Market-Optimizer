@@ -166,7 +166,8 @@ def cmd_backtest(cfg, args):
     for name in _strategies(args.strategy):
         out = run(cfg, _store(cfg), name, start, end, windows=windows, tag=args.tag or args.set)
         kept = out[~out["excluded"]]
-        print(f"{name}: {len(out)} days, profit {kept['profit'].sum():,.0f} EUR excluding {int(out['excluded'].sum())} days")
+        fb = f", {int(out['fallbacks'].sum())} fallbacks" if "fallbacks" in out else ""
+        print(f"{name}: {len(out)} days, profit {kept['profit'].sum():,.0f} EUR excluding {int(out['excluded'].sum())} days{fb}")
         results[name] = out
     if len(results) > 1:
         _print_compare(results)

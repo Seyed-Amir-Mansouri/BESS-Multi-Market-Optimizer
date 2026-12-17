@@ -56,13 +56,14 @@ class Fees:
     @classmethod
     def from_config(cls, cfg: Config) -> "Fees":
         f = cfg["fees"]
-        sched = (f["ivpee_rate"].get("schedule") or {}).items()
+        on = bool(f["ivpee_rate"].get("enabled", True))
+        sched = (f["ivpee_rate"].get("schedule") or {}).items() if on else ()
         omie = float((f.get("omie_fee_eur_per_mwh") or {}).get("value", 0.0))
         ree = float((f.get("system_operator_fee_eur_per_mwh") or {}).get("value", 0.0))
         return cls(toll_discharge=float(f["generation_toll_eur_per_mwh"]["value"]) + ree,
                    toll_charge=float(f["access_toll_charging_eur_per_mwh"]["value"]) + omie + ree,
                    market=float(f["market_operator_fee_eur_per_mwh"]["value"]),
-                   ivpee=float(f["ivpee_rate"]["value"]),
+                   ivpee=float(f["ivpee_rate"]["value"]) if on else 0.0,
                    ivpee_schedule=tuple(sorted((date.fromisoformat(str(d)), float(r)) for d, r in sched)),
                    gross=str(f["ivpee_rate"].get("base", "gross_sales")) == "gross_sales")
 

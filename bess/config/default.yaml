@@ -67,9 +67,9 @@ scenarios:
   method_note: "bootstrap adds whole-day errors of similar past days to the point forecast. quantile keeps the ranks of those days' errors and reads today's calibrated quantiles (forecast.conformal) at those ranks."
 
 perfect_foresight:
-  end_curve_points: 41
+  end_curve_points: null
   da_from: null
-  note: "Foresight values the charge left at midnight with the next day's actual day-ahead prices on a 1 MWh grid, which matches a two-day solve that commits the first day (B2). da_from fixes the day-ahead position to a strategy's dispatch file for the gap split (B4)."
+  note: "Foresight values the charge left at midnight with the next day's actual day-ahead prices, on the same points as the strategies (simulator.end_curve_points) unless end_curve_points is set here. da_from fixes the day-ahead position to a strategy's dispatch file for the gap split (B4)."
 
 hybrid:
   perfect: []
@@ -83,8 +83,10 @@ stochastic:
   gates: null
   risk: {weight: 0.1, alpha: 0.9}
   risk_note: "Objective = mean profit over the 32 paths + weight x mean of the worst (1 - alpha) share of paths (CVaR). To be frozen before the holdout test."
-  fill_robust: true
+  fill_robust: false
   fill_robust_note: "The charge stays within limits for any mix of filled and unfilled orders of the auction being bid: lowest charge with all sales and no purchases filled, highest with the opposite. Sales are therefore covered by current charge plus confirmed purchases."
+  fill_robust_da: true
+  fill_robust_da_note: "false lifts the fill rule at the day-ahead gate only; intraday gates keep it when fill_robust is true."
   single_bid: "off"
   single_bid_note: "off sends a stepped curve whose limits come from the optimal trade under each of the 32 price paths, the break-even sweep; only the volume needed to keep the confirmed schedule feasible is price-taking and flagged. take and limit send one quantity per quarter-hour."
   single_bid_margin_eur: 5.0
@@ -178,6 +180,8 @@ fees:
     verified: no
     note: "peaje de acceso a la generacion (RD 1544/2011). Confirm it applies to standalone storage."
   ivpee_rate:
+    enabled: false
+    enabled_note: "false leaves out the IVPEE tax, as Model 2's original case does; true applies value and schedule."
     value: 0.07
     schedule: {"2024-01-01": 0.035, "2024-04-01": 0.0525, "2024-07-01": 0.07}
     base: gross_sales
@@ -334,7 +338,7 @@ simulator:
     contracts_note: "Contract length follows the tape: quarter-hour contracts when most trades of the previous 12 h are quarter-hours (all of August 2026 already is), otherwise hours until quarter_hour_contracts_from."
     note: "Every 30 min after the IDA2 and IDA3 results, limit orders on contracts delivering 1 to 4 h ahead. Reference price = trades of the hour before, or where none, the latest auction plus the recent continuous spread. Limits break even against the median reference, net of efficiency, tax, wear and fees. A fill needs later trades at least 2 EUR beyond the limit, capped at 1% of their volume, paid at the limit. Sales only from charge the schedule does not need. Assumes live access to trades through a market member. Foresight uses the average price of the contract's later trades as its reference."
   depth:
-    mode: curves
+    mode: unlimited
     fallback_share: 0.01
     note: "curves re-clears the battery's DA and IDA orders on OMIE's aggregate curves of the same session (simple Spanish and Iberian orders, within window_mw of the cleared volume) and settles them at the new price; where no curve exists fills are capped at fallback_share of the cleared volume; unlimited keeps price-taking fills at the published price."
   soc_tracking: true
@@ -347,6 +351,8 @@ simulator:
     mic_slippage_eur_per_mwh: 2.0
     headroom_mw: 0.0
     headroom_sell_mw: 0.0
+    repair: true
+    repair_note: "true, in runs without aFRR or imbalance trading, buys back in continuous trading the cleared sales the battery cannot deliver and sells back the purchases it cannot store, at the trade price plus slippage, for quarter-hours still open 60 min after the last result that set them."
     note: "continuous intraday at the OMIE trade price 60 to 120 min before delivery plus slippage, else day-ahead plus or minus spread; slippage and spread are assumptions"
   energy_offer:
     guard_mwh: 2.0
@@ -373,6 +379,10 @@ simulator:
   soc_margin_mwh: 2.0
   interim_cycle_cost_eur_per_mwh: 0.0
   interim_exclusive: true
+  liquidity_cap: {share: null, max_mw: 20.0}
+  liquidity_cap_note: "share caps each intraday auction bid per side and quarter-hour at share x that auction's cleared volume, at most max_mw. Strategies use the median volume of the same quarter-hour 2 to 8 days before, foresight the actual volume. The day-ahead is not capped: 1% of its volume is far above the battery power. null turns it off."
+  gate_market_only: true
+  gate_market_only_note: "true plans only the market whose gate is now (DA at 12:00 D-1, then IDA1, IDA2, IDA3 each at its own gate), as Model 2 does; later auctions are not in the plan until their gate. Continuous trading and the end-of-day curve are unchanged. Foresight follows the same rule, so it differs from the strategies only in using actual values."
   solver_time_limit_s: 30
   solver: gurobi
   solver_deterministic: true

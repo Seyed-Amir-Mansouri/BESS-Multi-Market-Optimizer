@@ -111,7 +111,7 @@ def run(cfg: Config, store: Store, strategy: str, start: date | None = None, end
         b.to_parquet(results_path(cfg, strategy, "bids", tag), index=False)
     if disp:
         pd.concat(disp, ignore_index=True).to_parquet(results_path(cfg, strategy, "dispatch", tag), index=False)
-    write_run(cfg, strategy, tag, windows)
+    write_run(cfg, strategy, tag, windows, out)
     return out
 
 
@@ -136,7 +136,7 @@ def _rel(path: Path, root: Path) -> str:
         return path.name
 
 
-def write_run(cfg: Config, strategy: str, tag: str | None, windows: list) -> Path:
+def write_run(cfg: Config, strategy: str, tag: str | None, windows: list, out: pd.DataFrame | None = None) -> Path:
     """Settings, code version and SHA-256 of every input file of a run."""
     from .forecast import predictions_path
     root = cfg.base_dir
@@ -157,6 +157,9 @@ def write_run(cfg: Config, strategy: str, tag: str | None, windows: list) -> Pat
     info = {"strategy": strategy, "tag": tag, "windows": [[str(a), str(b) if b else None] for a, b in windows],
             "created": pd.Timestamp.now(tz="UTC").isoformat(), "commit": commit, "dirty": dirty,
             "settings": cfg.raw, "inputs": hashes}
+    if out is not None and "fallback_gates" in out:
+        g = [x for v in out["fallback_gates"].fillna("") for x in str(v).split(",") if x]
+        info["fallbacks"] = {"total": len(g), "by_gate": pd.Series(g, dtype=str).value_counts().to_dict()}
     p = results_path(cfg, strategy, "run", tag).with_suffix(".json")
     p.write_text(json.dumps(info, indent=1, default=str))
     return p

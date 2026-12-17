@@ -42,6 +42,11 @@ class Strategy:
         self.soc_margin = None if m is None else np.resize(np.asarray(m, float), 24)
         self.interim_cost = float(sim.get("interim_cycle_cost_eur_per_mwh", 0.0))
         self.interim_exclusive = bool(sim.get("interim_exclusive", False))
+        self.gate_market_only = bool(sim.get("gate_market_only", False))
+        liq = sim.get("liquidity_cap") or {}
+        self.liq_share = None if liq.get("share") is None else float(liq["share"])
+        self.liq_max = float(liq.get("max_mw", 20.0))
+        self._liq_vol: dict = {}
 
     def decide(self, ctx: Context) -> pd.DataFrame:
         raise NotImplementedError
@@ -57,7 +62,8 @@ class Strategy:
         split = date.fromisoformat(self.cfg["regimes"]["afrr_split"]["date"])
         return DayInput(
             n=len(idx), price={st: v[st] for st in STAGES},
-            open={st: coverage(self.cfg, st, idx) & self.cfg.on(st) for st in STAGES},
+            open={st: coverage(self.cfg, st, idx) & self.cfg.on(st)
+                  & (not self.gate_market_only or ctx.gate not in STAGES or st == ctx.gate) for st in STAGES},
             groups=hour_groups(self.cfg, ctx.day, idx),
             cap_up=v["cap_up"], cap_dn=v["cap_dn"], share_up=v["share_up"], share_dn=v["share_dn"],
             e_up=v["e_up"], e_dn=v["e_dn"], soc0=ctx.soc0, fixed=ctx.fixed, band_fixed=ctx.band,
@@ -65,10 +71,29 @@ class Strategy:
             end_curve=self.end_curve(ctx, v),
             headroom=self.headroom, headroom_sell=self.headroom_sell, cycle_reserve=self.cycle_reserve,
             cycle_activation=self.cycle_activation, soc_margin=self.margin_profile(idx), interim_cost=self.interim_cost,
-            interim_exclusive=self.interim_exclusive,
+            interim_exclusive=self.interim_exclusive, trade_cap=self.liquidity_caps(ctx),
             imb_cost=self.expected_imbalance(ctx),
             impact={st: k for st in STAGES if st not in (ctx.fixed or {})
                     and (k := self.slopes.get(st, ctx.day, len(idx), self.perfect, ctx.as_of)) is not None})
+
+    def liquidity_caps(self, ctx: Context) -> dict:
+        """Largest bid per side and quarter-hour in each intraday auction: a share of its cleared volume, at most max_mw."""
+        if self.liq_share is None:
+            return {}
+        idx, out = ctx.index, {}
+        for st in ("ida1", "ida2", "ida3"):
+            if st not in self._liq_vol:
+                s = Store(self.cfg.data_dir).load(series=f"{st}_cleared_mw", qh=True)
+                self._liq_vol[st] = (s.drop_duplicates("delivery_start", keep="last").set_index("delivery_start")["value"]
+                                     if not s.empty else pd.Series(dtype=float))
+            v = self._liq_vol[st]
+            if self.perfect:
+                x = v.reindex(idx).to_numpy(float)
+            else:
+                past = np.vstack([v.reindex(idx - pd.Timedelta(days=k)).to_numpy(float) for k in range(2, 9)])
+                x = np.full(len(idx), np.nan) if np.isnan(past).all() else np.nanmedian(past, axis=0)
+            out[st] = np.where(np.isnan(x), self.liq_max, np.minimum(self.liq_max, self.liq_share * x))
+        return out
 
     def expected_imbalance(self, ctx: Context) -> np.ndarray | None:
         """Median short imbalance price per quarter-hour of the days 3 to 31 before delivery, actual price for foresight."""
